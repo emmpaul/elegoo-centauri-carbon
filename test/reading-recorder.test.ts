@@ -37,6 +37,17 @@ function printing(nozzle: number, overrides: Partial<StatusSnapshot> = {}): Stat
   };
 }
 
+/**
+ * Advances the mocked clock to `T0 + ms`, stopping on each whole second:
+ * one long tick runs an interval once, with the clock at the tick's end.
+ */
+function advanceTo(ms: number): void {
+  while (Date.now() < T0 + ms) {
+    const nextSecond = (Math.floor((Date.now() - T0) / SECOND) + 1) * SECOND;
+    mock.timers.tick(Math.min(nextSecond, ms) - (Date.now() - T0));
+  }
+}
+
 /** A store-like snapshot source the test pushes snapshots through. */
 class FakeSource extends EventEmitter<{ change: [StatusSnapshot] }> {
   snapshot: StatusSnapshot = emptySnapshot("connecting");
@@ -55,6 +66,10 @@ class MemoryStore implements ReadingStore {
     if (this.readings.some((r) => r.t === reading.t)) return false;
     this.readings.push(reading);
     return true;
+  }
+
+  readingsSince(since: number): Reading[] {
+    return this.readings.filter((r) => r.t >= since).sort((a, b) => a.t - b.t);
   }
 }
 
@@ -78,17 +93,6 @@ describe("ReadingRecorder cadence", () => {
     recorder.close();
     mock.timers.reset();
   });
-
-  /**
-   * Advances the mocked clock to `T0 + ms`, stopping on each whole second:
-   * one long tick runs an interval once, with the clock at the tick's end.
-   */
-  function advanceTo(ms: number): void {
-    while (Date.now() < T0 + ms) {
-      const nextSecond = (Math.floor((Date.now() - T0) / SECOND) + 1) * SECOND;
-      mock.timers.tick(Math.min(nextSecond, ms) - (Date.now() - T0));
-    }
-  }
 
   it("records 6 Readings with the latest values from pushes every 3 s for 60 s", () => {
     // Pushes at 0.5 s, 3.5 s, …, 59.5 s, each with its own nozzle value.
@@ -189,3 +193,115 @@ describe("ReadingRecorder cadence", () => {
     assert.equal(store.readings.length, 0);
   });
 });
+
+describe("ReadingRecorder Trace assignment", () => {
+  const MINUTE = 60 * SECOND;
+  let source: FakeSource;
+  let store: MemoryStore;
+  let recorder: ReadingRecorder | undefined;
+
+  beforeEach(() => {
+    mock.timers.enable({ apis: ["setInterval", "Date"], now: T0 });
+    source = new FakeSource();
+    store = new MemoryStore();
+  });
+
+  afterEach(() => {
+    recorder?.close();
+    recorder = undefined;
+    mock.timers.reset();
+  });
+
+  function start(): void {
+    recorder = new ReadingRecorder({ store, logger: silentLogger() });
+    recorder.attach(source);
+  }
+
+  /** An online idle snapshot: the printer reports no job id. */
+  const idle = (): StatusSnapshot => printing(40, { taskId: null, machineState: { name: "idle", code: 0 } });
+
+  /** The Trace of each stored Reading, by its time after T0. */
+  const traces = () => new Map(store.readings.map((r) => [r.t - T0, r.taskId]));
+
+  it("puts the Readings up to 15 minutes after the job ends in its Trace, and later ones in none", () => {
+    start();
+    source.push(printing(220, { taskId: "job-1" }));
+    advanceTo(MINUTE + 500);
+    // The completion push clears the id at +60.5 s.
+    source.push(idle());
+    advanceTo(MINUTE + 30 * MINUTE);
+
+    const trace = traces();
+    assert.equal(trace.get(10 * SECOND), "job-1");
+    assert.equal(trace.get(70 * SECOND), "job-1");
+    assert.equal(trace.get(MINUTE + 15 * MINUTE), "job-1");
+    assert.equal(trace.get(MINUTE + 15 * MINUTE + 10 * SECOND), null);
+    assert.equal(trace.get(MINUTE + 30 * MINUTE), null);
+    const inTrace = store.readings.filter((r) => r.taskId === "job-1");
+    assert.equal(inTrace.at(-1)!.t, T0 + MINUTE + 15 * MINUTE);
+  });
+
+  it("ends the tail when a new job starts 5 minutes after the last one ended", () => {
+    start();
+    source.push(printing(220, { taskId: "job-1" }));
+    advanceTo(MINUTE + 500);
+    source.push(idle());
+    advanceTo(6 * MINUTE + 500);
+    source.push(printing(180, { taskId: "job-2" }));
+    advanceTo(30 * MINUTE);
+
+    const trace = traces();
+    assert.equal(trace.get(6 * MINUTE), "job-1");
+    assert.equal(trace.get(6 * MINUTE + 10 * SECOND), "job-2");
+    assert.equal(trace.get(30 * MINUTE), "job-2");
+    assert.equal(store.readings.filter((r) => r.taskId === "job-1").at(-1)!.t, T0 + 6 * MINUTE);
+  });
+
+  it("continues the tail of a traced Reading stored 5 minutes before it starts", () => {
+    store.addReading({ ...readingAt(T0 - 5 * MINUTE), taskId: "job-1" });
+    source.push(idle());
+    start();
+    advanceTo(20 * MINUTE);
+
+    const trace = traces();
+    assert.equal(trace.get(10 * SECOND), "job-1");
+    assert.equal(trace.get(10 * MINUTE), "job-1");
+    assert.equal(trace.get(10 * MINUTE + 10 * SECOND), null);
+  });
+
+  for (const [label, stored] of [
+    ["untraced", { t: T0 - 5 * 60 * SECOND, taskId: null }],
+    ["20 minutes old", { t: T0 - 20 * 60 * SECOND, taskId: "job-1" }],
+  ] as const) {
+    it(`starts no tail when the last stored Reading is ${label}`, () => {
+      store.addReading({ ...readingAt(stored.t), taskId: stored.taskId });
+      source.push(idle());
+      start();
+      advanceTo(MINUTE);
+      assert.ok(store.readings.filter((r) => r.t >= T0).every((r) => r.taskId === null));
+    });
+  }
+});
+
+/** A stored Reading at `t` of an idle printer. */
+function readingAt(t: number): Reading {
+  return {
+    t,
+    taskId: null,
+    nozzle: 40,
+    nozzleTarget: 0,
+    bed: 30,
+    bedTarget: 0,
+    chamber: 25,
+    progress: 100,
+    layer: 50,
+    speed: 100,
+    fanPart: 0,
+    fanAux: 0,
+    fanBox: 0,
+    z: 10,
+    machineState: { name: "idle", code: 0 },
+    printState: { name: "completed", code: 16 },
+    light: "off",
+  };
+}

@@ -4,6 +4,11 @@
 // while the session is online, and nothing otherwise, so the time without
 // contact stays a gap. Pushes are irregular (bursts on transitions, slower
 // while paused), so recording on them would not give a fixed grid.
+//
+// Each Reading is put in a Trace when it is written (design D2): the running
+// job's id, or, for 15 minutes after the id goes empty, the last id (the
+// cool-down tail). A new id ends the tail at once, and on start the tail of
+// the last stored Reading goes on, so a restart during cool-down keeps it.
 import { EventEmitter } from "node:events";
 import type { SnapshotSource } from "./event-detector.ts";
 import type { Reading } from "./history-store.ts";
@@ -13,10 +18,15 @@ import type { StatusSnapshot } from "./status-store.ts";
 /** Time between two Readings (spec: Readings recorded every ten seconds). */
 export const READING_INTERVAL_MS = 10_000;
 
+/** How long after a job's id goes empty its Readings still join its Trace (spec: Trace bounds). */
+export const TRACE_TAIL_MS = 15 * 60 * 1000;
+
 /** Where Readings are stored (a HistoryStore). */
 export interface ReadingStore {
   /** Stores one Reading; false when one with the same time is already stored. */
   addReading(reading: Reading): boolean;
+  /** The Readings at or after `since`, oldest first. */
+  readingsSince(since: number, now: number): Reading[];
 }
 
 export interface ReadingRecorderOptions {
@@ -36,6 +46,10 @@ export class ReadingRecorder extends EventEmitter<RecorderEvents> {
   #source: SnapshotSource | undefined;
   #latest: StatusSnapshot | null = null;
   #timer: ReturnType<typeof setInterval> | undefined;
+  /** The id of the current or last job; null before any. */
+  #lastTaskId: string | null = null;
+  /** When `#lastTaskId` went empty (ms since epoch); null while it runs. */
+  #emptySince: number | null = null;
 
   constructor(options: ReadingRecorderOptions) {
     super();
@@ -46,6 +60,7 @@ export class ReadingRecorder extends EventEmitter<RecorderEvents> {
 
   /** Follows a store's snapshots, starting with its current one, and starts the timer. */
   attach(source: SnapshotSource): void {
+    this.#resumeTail();
     this.#source = source;
     source.on("change", this.#listener);
     this.#take(source.snapshot);
@@ -60,14 +75,44 @@ export class ReadingRecorder extends EventEmitter<RecorderEvents> {
     this.#timer = undefined;
   }
 
+  /** The tail of the last stored Reading goes on when that Reading is traced and recent. */
+  #resumeTail(): void {
+    const now = this.#now();
+    let last: Reading | undefined;
+    try {
+      last = this.#store.readingsSince(now - TRACE_TAIL_MS, now).at(-1);
+    } catch (error) {
+      this.#logger.error(`last reading not read: ${(error as Error).message}`);
+      return;
+    }
+    if (last?.taskId == null) return;
+    this.#lastTaskId = last.taskId;
+    // When the id went empty is not stored: the tail runs from the last Reading of the Trace.
+    this.#emptySince = last.t;
+  }
+
   #take(snapshot: StatusSnapshot): void {
     this.#latest = snapshot;
+    if (snapshot.taskId !== null) {
+      this.#lastTaskId = snapshot.taskId;
+      this.#emptySince = null;
+    } else if (this.#lastTaskId !== null && this.#emptySince === null) {
+      this.#emptySince = this.#now();
+    }
+  }
+
+  /** The Trace a Reading taken now belongs to, or null. */
+  #traceAt(now: number): string | null {
+    if (this.#lastTaskId === null) return null;
+    if (this.#emptySince === null || now - this.#emptySince <= TRACE_TAIL_MS) return this.#lastTaskId;
+    return null;
   }
 
   #record(): void {
     const snapshot = this.#latest;
     if (snapshot === null || snapshot.connection !== "online") return;
-    const reading = readingOf(snapshot, this.#now(), snapshot.taskId);
+    const now = this.#now();
+    const reading = readingOf(snapshot, now, this.#traceAt(now));
     let written: boolean;
     try {
       written = this.#store.addReading(reading);

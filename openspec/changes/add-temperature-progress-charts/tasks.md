@@ -33,7 +33,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
   - pushes every 3 s for 60 s give 6 Readings with the latest values;
   - a burst of 20 pushes in 1 s adds no extra Reading;
   - no Reading is recorded while the connection is `offline`, and recording resumes after `online`.
-- [ ] 3.2 Add Trace assignment (D2): the running id, a 15-minute tail after the id goes empty, the tail ended by a new id, and the tail resumed from the last stored Reading on start. Verify in `test/reading-recorder.test.ts`:
+- [x] 3.2 Add Trace assignment (D2): the running id, a 15-minute tail after the id goes empty, the tail ended by a new id, and the tail resumed from the last stored Reading on start. Verify in `test/reading-recorder.test.ts`:
   - the cool-down scenario puts Readings up to +15 min in the Trace and later ones outside it;
   - a new job at +5 min takes the following Readings;
   - a recorder created over an archive whose last Reading is a traced one from 5 minutes ago continues that tail.
