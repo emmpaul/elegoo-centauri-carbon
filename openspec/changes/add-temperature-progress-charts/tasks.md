@@ -43,7 +43,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 
 ## 4. API
 
-- [ ] 4.1 Add `GET /api/readings` and `GET /api/history/trace` to `src/http-server.ts` (D5), behind `authorized()`, GET only, with 400 and 404 as the spec states. Verify with new cases in `test/http-server.test.ts`:
+- [x] 4.1 Add `GET /api/readings` and `GET /api/history/trace` to `src/http-server.ts` (D5), behind `authorized()`, GET only, with 400 and 404 as the spec states. Verify with new cases in `test/http-server.test.ts`:
   - the window answers oldest first, and no `since` means 3 h;
   - `since=yesterday` answers 400 `bad-request`;
   - a known trace answers with `partial`, an unknown id answers 404 `not-found`, and a missing id answers 400;

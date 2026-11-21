@@ -131,6 +131,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     token: options.token,
     camera,
     history: historySource,
+    readings: history,
     dashboard: dashboardFiles(),
     logger,
   });

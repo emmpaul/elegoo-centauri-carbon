@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { dashboardFiles } from "../src/dashboard-files.ts";
-import { HistoryStore, jobFromDetail } from "../src/history-store.ts";
+import { HistoryStore, jobFromDetail, type Reading, type Trace } from "../src/history-store.ts";
 import { HistorySync } from "../src/history-sync.ts";
 import { createApiServer, type HistorySource } from "../src/http-server.ts";
 import { type CommandSender, PrintControl } from "../src/print-control.ts";
@@ -495,6 +495,150 @@ describe("HTTP API print history", () => {
     const plainBase = await listen(plain);
     try {
       assert.equal((await fetch(`${plainBase}/api/history`)).status, 404);
+    } finally {
+      await closeServer(plain);
+    }
+  });
+});
+
+/** A Reading at `t` ms in the Trace of `taskId`. */
+function readingAt(t: number, taskId: string | null): Reading {
+  return {
+    t,
+    taskId,
+    nozzle: 220.5,
+    nozzleTarget: 220,
+    bed: 59.8,
+    bedTarget: 60,
+    chamber: 31.2,
+    progress: 42,
+    layer: 12,
+    speed: 100,
+    fanPart: 100,
+    fanAux: 40,
+    fanBox: 30,
+    z: 2.4,
+    machineState: { name: "printing", code: 1 },
+    printState: { name: "printing", code: 13 },
+    light: "on",
+  };
+}
+
+describe("HTTP API readings and traces", () => {
+  const TOKEN = "s3cret-token";
+  const auth = { Authorization: `Bearer ${TOKEN}` };
+  const NOW = 1_794_600_000_000;
+  const MINUTE = 60 * 1000;
+  const HOUR = 60 * MINUTE;
+  let history: HistoryStore;
+  let server: Server;
+  let base: string;
+
+  beforeEach(async () => {
+    history = HistoryStore.open(":memory:");
+    // One Reading every 10 minutes over the last 5 hours, untraced.
+    for (let t = NOW - 5 * HOUR; t <= NOW; t += 10 * MINUTE) history.addReading(readingAt(t, null));
+    // A Trace of three Readings with a 40 s gap, an hour ago.
+    for (const offset of [0, 10_000, 50_000]) history.addReading(readingAt(NOW - HOUR + 1000 + offset, "test-task-1"));
+    server = createApiServer({
+      store: new StatusStore(),
+      control: {} as never,
+      token: TOKEN,
+      readings: history,
+      now: () => NOW,
+      logger: quiet,
+    });
+    base = await listen(server);
+  });
+
+  afterEach(async () => {
+    await closeServer(server);
+    history.close();
+  });
+
+  async function errorCode(response: Response): Promise<string> {
+    return ((await response.json()) as { error: { code: string } }).error.code;
+  }
+
+  async function readings(query: string): Promise<Reading[]> {
+    const response = await fetch(`${base}/api/readings${query}`, { headers: auth });
+    assert.equal(response.status, 200, query);
+    assert.match(response.headers.get("content-type") ?? "", /^application\/json/);
+    return ((await response.json()) as { readings: Reading[] }).readings;
+  }
+
+  it("answers the window at or after since, oldest first, with every field", async () => {
+    const window = await readings(`?since=${NOW - HOUR}`);
+    const times = window.map((reading) => reading.t);
+    assert.deepEqual(times, [...times].sort((a, b) => a - b));
+    assert.ok(times.every((t) => t >= NOW - HOUR));
+    // Seven untraced Readings from NOW − 1 h to NOW, 10 minutes apart, and the three traced ones.
+    assert.equal(window.length, 10);
+    assert.deepEqual(window[1], readingAt(NOW - HOUR + 1000, "test-task-1"));
+  });
+
+  it("answers the last 3 hours without since", async () => {
+    const window = await readings("");
+    assert.equal(window[0]?.t, NOW - 3 * HOUR);
+    assert.equal(window.at(-1)?.t, NOW);
+    assert.equal(window.length, 19 + 3);
+  });
+
+  it("answers 400 bad-request for a since that is not a whole number", async () => {
+    for (const since of ["yesterday", "", "1.5", "-1", "1e12", "99999999999999999999"]) {
+      const response = await fetch(`${base}/api/readings?since=${since}`, { headers: auth });
+      assert.equal(response.status, 400, since);
+      assert.equal(await errorCode(response), "bad-request", since);
+    }
+  });
+
+  it("answers a stored trace with its partial flag, oldest first", async () => {
+    const response = await fetch(`${base}/api/history/trace?id=test-task-1`, { headers: auth });
+    assert.equal(response.status, 200);
+    const trace = (await response.json()) as Trace;
+    assert.equal(trace.taskId, "test-task-1");
+    assert.equal(trace.partial, true);
+    assert.deepEqual(
+      trace.readings.map((reading) => reading.t),
+      [0, 10_000, 50_000].map((offset) => NOW - HOUR + 1000 + offset),
+    );
+  });
+
+  it("answers 404 not-found for an unknown trace and 400 bad-request for a missing or empty id", async () => {
+    const unknown = await fetch(`${base}/api/history/trace?id=unknown-id`, { headers: auth });
+    assert.equal(unknown.status, 404);
+    assert.equal(await errorCode(unknown), "not-found");
+    for (const path of ["/api/history/trace", "/api/history/trace?id="]) {
+      const response = await fetch(`${base}${path}`, { headers: auth });
+      assert.equal(response.status, 400, path);
+      assert.equal(await errorCode(response), "bad-request", path);
+    }
+  });
+
+  it("answers 401 without the token, and takes it as a query parameter", async () => {
+    for (const path of ["/api/readings", "/api/history/trace?id=test-task-1"]) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 401, path);
+      assert.equal(await errorCode(response), "unauthorized", path);
+    }
+    assert.equal((await fetch(`${base}/api/readings?token=${TOKEN}`)).status, 200);
+  });
+
+  it("answers 405 for anything but GET", async () => {
+    for (const path of ["/api/readings", "/api/history/trace?id=test-task-1"]) {
+      const response = await fetch(`${base}${path}`, { method: "POST", headers: auth });
+      assert.equal(response.status, 405, path);
+      assert.equal(await errorCode(response), "method-not-allowed", path);
+      assert.equal(response.headers.get("allow"), "GET");
+    }
+  });
+
+  it("has no readings routes without a readings source", async () => {
+    const plain = createApiServer({ store: new StatusStore(), control: {} as never, token: null, logger: quiet });
+    const plainBase = await listen(plain);
+    try {
+      assert.equal((await fetch(`${plainBase}/api/readings`)).status, 404);
+      assert.equal((await fetch(`${plainBase}/api/history/trace?id=x`)).status, 404);
     } finally {
       await closeServer(plain);
     }
