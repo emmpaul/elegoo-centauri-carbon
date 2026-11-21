@@ -29,7 +29,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 
 ## 3. Recorder
 
-- [ ] 3.1 Add `src/reading-recorder.ts` (D1): the latest snapshot from `change`, a 10 s timer, recording only while online, and a `reading` event after the write. Verify in `test/reading-recorder.test.ts` with `node:test` mock timers:
+- [x] 3.1 Add `src/reading-recorder.ts` (D1): the latest snapshot from `change`, a 10 s timer, recording only while online, and a `reading` event after the write. Verify in `test/reading-recorder.test.ts` with `node:test` mock timers:
   - pushes every 3 s for 60 s give 6 Readings with the latest values;
   - a burst of 20 pushes in 1 s adds no extra Reading;
   - no Reading is recorded while the connection is `offline`, and recording resumes after `online`.
