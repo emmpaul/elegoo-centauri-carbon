@@ -62,7 +62,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
   - the pause scenario gives a paused span;
   - hidden series give no segments;
   - each chart has one y scale (Temperatures in °C, Job 0 to 100).
-- [ ] 6.2 Add the palette tokens `--series-1` … `--series-5` to both theme blocks of `web/style.css` (D8). Verify with the dataviz `validate_palette.js` for `--mode light` and `--mode dark` against the sheet surfaces: no FAIL. Record the command and its result in the task's commit message.
+- [x] 6.2 Add the palette tokens `--series-1` … `--series-5` to both theme blocks of `web/style.css` (D8). Verify with the dataviz `validate_palette.js` for `--mode light` and `--mode dark` against the sheet surfaces: no FAIL. Record the command and its result in the task's commit message.
 - [ ] 6.3 Add the renderer (SVG through `createElementNS`, no `innerHTML`), the readout model (nearest Reading within 30 s, otherwise "offline"; layer and Z included), and the legend toggles with `aria-pressed`. Verify in `test/charts.test.ts` that the readout of the 15:42 scenario lists every field, and that a time inside a gap reads "offline".
 - [ ] 6.4 Add the Charts `<details>` between the status sheet and History in `web/index.html`, in History's style, open by default, with its state in `localStorage` under `charts-open` (D6). Add `ChartsLoader` (D7): "This job" from the trace route, the other ranges from `/api/readings`, appending `reading` events, reloading on reconnect, and no request while closed. Verify:
   - `test/charts.test.ts` covers the range default (a job running gives "This job", idle gives "3 h" with "This job" disabled);

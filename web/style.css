@@ -82,6 +82,12 @@
   --thumb: linear-gradient(180deg, #f7a3a3, #e77a7a);
   --thumb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 1px 2px rgba(0, 0, 0, 0.5), 0 4px 10px rgba(0, 0, 0, 0.4);
   --on-thumb: #0f0f0f;
+  /* Chart series (design D8): the dataviz reference categorical slots, by entity, apart from the state tones. */
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
 
   --font-ui: "Satoshi", ui-sans-serif, system-ui, sans-serif;
   --font-display: "Cabinet Grotesk", "Satoshi", sans-serif;
@@ -194,6 +200,11 @@
   --thumb: linear-gradient(180deg, #d65a5a, #bd4040);
   --thumb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 1px 2px rgba(0, 0, 0, 0.25), 0 4px 10px rgba(201, 74, 74, 0.25);
   --on-thumb: #ffffff;
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
 }
 
 @media (prefers-color-scheme: light) {
@@ -242,6 +253,11 @@
     --thumb: linear-gradient(180deg, #d65a5a, #bd4040);
     --thumb-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 1px 2px rgba(0, 0, 0, 0.25), 0 4px 10px rgba(201, 74, 74, 0.25);
     --on-thumb: #ffffff;
+    --series-1: #2a78d6;
+    --series-2: #eb6834;
+    --series-3: #1baf7a;
+    --series-4: #eda100;
+    --series-5: #e87ba4;
   }
 }
 
