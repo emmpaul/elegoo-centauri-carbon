@@ -9,6 +9,9 @@
 // job's id, or, for 15 minutes after the id goes empty, the last id (the
 // cool-down tail). A new id ends the tail at once, and on start the tail of
 // the last stored Reading goes on, so a restart during cool-down keeps it.
+//
+// The recorder also prunes the stored Readings at start and every hour
+// (design D4), never deleting the Trace it is writing.
 import { EventEmitter } from "node:events";
 import type { SnapshotSource } from "./event-detector.ts";
 import type { Reading } from "./history-store.ts";
@@ -21,12 +24,17 @@ export const READING_INTERVAL_MS = 10_000;
 /** How long after a job's id goes empty its Readings still join its Trace (spec: Trace bounds). */
 export const TRACE_TAIL_MS = 15 * 60 * 1000;
 
+/** Time between two prunes of the stored Readings (design D4). */
+export const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+
 /** Where Readings are stored (a HistoryStore). */
 export interface ReadingStore {
   /** Stores one Reading; false when one with the same time is already stored. */
   addReading(reading: Reading): boolean;
   /** The Readings at or after `since`, oldest first. */
   readingsSince(since: number, now: number): Reading[];
+  /** Deletes old untraced Readings and, over the cap, the oldest Traces but `currentTaskId`'s. */
+  pruneReadings(now: number, currentTaskId: string | null): number;
 }
 
 export interface ReadingRecorderOptions {
@@ -46,6 +54,7 @@ export class ReadingRecorder extends EventEmitter<RecorderEvents> {
   #source: SnapshotSource | undefined;
   #latest: StatusSnapshot | null = null;
   #timer: ReturnType<typeof setInterval> | undefined;
+  #pruneTimer: ReturnType<typeof setInterval> | undefined;
   /** The id of the current or last job; null before any. */
   #lastTaskId: string | null = null;
   /** When `#lastTaskId` went empty (ms since epoch); null while it runs. */
@@ -58,21 +67,34 @@ export class ReadingRecorder extends EventEmitter<RecorderEvents> {
     this.#logger = options.logger ?? console;
   }
 
-  /** Follows a store's snapshots, starting with its current one, and starts the timer. */
+  /** Follows a store's snapshots, starting with its current one, prunes, and starts the timers. */
   attach(source: SnapshotSource): void {
     this.#resumeTail();
     this.#source = source;
     source.on("change", this.#listener);
     this.#take(source.snapshot);
     this.#timer = setInterval(() => this.#record(), READING_INTERVAL_MS);
+    this.#prune();
+    this.#pruneTimer = setInterval(() => this.#prune(), PRUNE_INTERVAL_MS);
   }
 
-  /** Stops following the store and stops the timer. */
+  /** Stops following the store and stops the timers. */
   close(): void {
     this.#source?.off("change", this.#listener);
     this.#source = undefined;
     clearInterval(this.#timer);
     this.#timer = undefined;
+    clearInterval(this.#pruneTimer);
+    this.#pruneTimer = undefined;
+  }
+
+  #prune(): void {
+    const now = this.#now();
+    try {
+      this.#store.pruneReadings(now, this.#traceAt(now));
+    } catch (error) {
+      this.#logger.error(`readings not pruned: ${(error as Error).message}`);
+    }
   }
 
   /** The tail of the last stored Reading goes on when that Reading is traced and recent. */

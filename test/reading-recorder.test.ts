@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import type { Reading } from "../src/history-store.ts";
-import { READING_INTERVAL_MS, ReadingRecorder, type ReadingStore } from "../src/reading-recorder.ts";
+import { PRUNE_INTERVAL_MS, READING_INTERVAL_MS, ReadingRecorder, type ReadingStore } from "../src/reading-recorder.ts";
 import type { Logger } from "../src/sdcp-client.ts";
 import { emptySnapshot, type StatusSnapshot } from "../src/status-store.ts";
 
@@ -61,6 +61,8 @@ class FakeSource extends EventEmitter<{ change: [StatusSnapshot] }> {
 /** Keeps the Readings in memory, refusing a duplicate time like the archive does. */
 class MemoryStore implements ReadingStore {
   readings: Reading[] = [];
+  /** The arguments of each `pruneReadings` call. */
+  prunes: [number, string | null][] = [];
 
   addReading(reading: Reading): boolean {
     if (this.readings.some((r) => r.t === reading.t)) return false;
@@ -70,6 +72,11 @@ class MemoryStore implements ReadingStore {
 
   readingsSince(since: number): Reading[] {
     return this.readings.filter((r) => r.t >= since).sort((a, b) => a.t - b.t);
+  }
+
+  pruneReadings(now: number, currentTaskId: string | null): number {
+    this.prunes.push([now, currentTaskId]);
+    return 0;
   }
 }
 
@@ -305,3 +312,41 @@ function readingAt(t: number): Reading {
     light: "off",
   };
 }
+
+describe("ReadingRecorder pruning", () => {
+  let store: MemoryStore;
+  let recorder: ReadingRecorder;
+
+  beforeEach(() => {
+    mock.timers.enable({ apis: ["setInterval", "Date"], now: T0 });
+    store = new MemoryStore();
+    recorder = new ReadingRecorder({ store, logger: silentLogger() });
+  });
+
+  afterEach(() => {
+    recorder.close();
+    mock.timers.reset();
+  });
+
+  it("prunes at start and again after one hour, sparing the Trace being written", () => {
+    const source = new FakeSource();
+    source.push(printing(220, { taskId: "job-1" }));
+    recorder.attach(source);
+    assert.deepEqual(store.prunes, [[T0, "job-1"]]);
+
+    advanceTo(PRUNE_INTERVAL_MS - SECOND);
+    assert.equal(store.prunes.length, 1);
+    advanceTo(PRUNE_INTERVAL_MS);
+    assert.deepEqual(store.prunes, [
+      [T0, "job-1"],
+      [T0 + PRUNE_INTERVAL_MS, "job-1"],
+    ]);
+  });
+
+  it("stops pruning after close", () => {
+    recorder.attach(new FakeSource());
+    recorder.close();
+    advanceTo(2 * PRUNE_INTERVAL_MS);
+    assert.deepEqual(store.prunes, [[T0, null]]);
+  });
+});

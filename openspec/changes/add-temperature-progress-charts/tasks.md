@@ -37,7 +37,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
   - the cool-down scenario puts Readings up to +15 min in the Trace and later ones outside it;
   - a new job at +5 min takes the following Readings;
   - a recorder created over an archive whose last Reading is a traced one from 5 minutes ago continues that tail.
-- [ ] 3.3 Call `pruneReadings` at start and every hour (D4) and wire the recorder in `src/service.ts`, closed in `close()`. Verify:
+- [x] 3.3 Call `pruneReadings` at start and every hour (D4) and wire the recorder in `src/service.ts`, closed in `close()`. Verify:
   - in `test/reading-recorder.test.ts`, with mock timers, that pruning runs at start and after one hour;
   - in `test/service.test.ts`, that a service against the fake printer has stored Readings carrying the fixture job's `TaskId` after 10 s of mocked time.
 
