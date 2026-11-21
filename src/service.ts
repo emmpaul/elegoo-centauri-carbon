@@ -11,7 +11,7 @@ import { dashboardFiles } from "./dashboard-files.ts";
 import { EventDetector, isJobActive, type PrintEvent } from "./event-detector.ts";
 import { HistoryStore } from "./history-store.ts";
 import { HistorySync } from "./history-sync.ts";
-import { createApiServer, type HistorySource } from "./http-server.ts";
+import { createApiServer, type HistorySource, type ReadingsSource } from "./http-server.ts";
 import { PHOTO_EVENTS, PhotoTaker } from "./notification-photo.ts";
 import type { Notifier } from "./notifier.ts";
 import { PrintControl } from "./print-control.ts";
@@ -125,13 +125,21 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     on: (event, listener) => historySync.on(event, listener),
     off: (event, listener) => historySync.off(event, listener),
   };
+  // Created here so the event stream can follow it; its timers start only once listening.
+  const recorder = new ReadingRecorder({ store: history, logger });
+  const readingsSource: ReadingsSource = {
+    readingsSince: (since, now) => history.readingsSince(since, now),
+    trace: (taskId) => history.trace(taskId),
+    on: (_event, listener) => recorder.on("reading", listener),
+    off: (_event, listener) => recorder.off("reading", listener),
+  };
   const server = createApiServer({
     store,
     control,
     token: options.token,
     camera,
     history: historySource,
-    readings: history,
+    readings: readingsSource,
     dashboard: dashboardFiles(),
     logger,
   });
@@ -147,7 +155,6 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     throw error;
   }
   // Started only once listening, so a failed start leaves no timer behind.
-  const recorder = new ReadingRecorder({ store: history, logger });
   recorder.attach(store);
   session.start();
 

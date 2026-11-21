@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { dashboardFiles } from "../src/dashboard-files.ts";
 import { HistoryStore, jobFromDetail, type Reading, type Trace } from "../src/history-store.ts";
 import { HistorySync } from "../src/history-sync.ts";
-import { createApiServer, type HistorySource } from "../src/http-server.ts";
+import { createApiServer, type HistorySource, type ReadingsSource } from "../src/http-server.ts";
 import { type CommandSender, PrintControl } from "../src/print-control.ts";
 import { PrinterSession } from "../src/printer-session.ts";
 import { Cmd, CommandTimeoutError, type Logger, NotConnectedError, type StatusMessage } from "../src/sdcp-client.ts";
@@ -524,6 +524,16 @@ function readingAt(t: number, taskId: string | null): Reading {
   };
 }
 
+/** The stored Readings as the server reads them, with `change` events from `changes`. */
+function readingsSource(history: HistoryStore, changes: EventEmitter = new EventEmitter()): ReadingsSource {
+  return {
+    readingsSince: (since, now) => history.readingsSince(since, now),
+    trace: (taskId) => history.trace(taskId),
+    on: (event, listener) => changes.on(event, listener),
+    off: (event, listener) => changes.off(event, listener),
+  };
+}
+
 describe("HTTP API readings and traces", () => {
   const TOKEN = "s3cret-token";
   const auth = { Authorization: `Bearer ${TOKEN}` };
@@ -544,7 +554,7 @@ describe("HTTP API readings and traces", () => {
       store: new StatusStore(),
       control: {} as never,
       token: TOKEN,
-      readings: history,
+      readings: readingsSource(history),
       now: () => NOW,
       logger: quiet,
     });
@@ -642,6 +652,61 @@ describe("HTTP API readings and traces", () => {
     } finally {
       await closeServer(plain);
     }
+  });
+});
+
+describe("HTTP API reading event", () => {
+  let history: HistoryStore;
+  let server: Server;
+  let base: string;
+  let store: FakeStore;
+  let historyChanges: EventEmitter;
+  let recorded: EventEmitter;
+
+  beforeEach(async () => {
+    history = HistoryStore.open(":memory:");
+    store = new FakeStore();
+    historyChanges = new EventEmitter();
+    recorded = new EventEmitter();
+    server = createApiServer({
+      store,
+      control: {} as never,
+      token: null,
+      history: historySource(history, historyChanges),
+      readings: readingsSource(history, recorded),
+      logger: quiet,
+    });
+    base = await listen(server);
+  });
+
+  afterEach(async () => {
+    await closeServer(server);
+    history.close();
+  });
+
+  it("sends each recorded Reading as a reading event, with the status and history events unchanged", async () => {
+    const events = new SseReader(await fetch(`${base}/api/events`));
+    assert.equal((await events.next()).connection, "online");
+    assert.equal(recorded.listenerCount("change"), 1);
+
+    const reading = readingAt(1_794_600_000_000, "test-task-1");
+    recorded.emit("change", reading);
+    const event = await events.nextEvent();
+    assert.equal(event.name, "reading");
+    assert.deepEqual(JSON.parse(event.data), reading);
+
+    historyChanges.emit("change");
+    assert.deepEqual(await events.nextEvent(), { name: "history", data: "{}" });
+
+    const next = { connection: "offline" } as unknown as StatusSnapshot;
+    store.publish(next);
+    assert.deepEqual(await events.next(), next);
+
+    await events.cancel();
+    for (let i = 0; i < 400 && recorded.listenerCount("change") > 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(recorded.listenerCount("change"), 0);
   });
 });
 

@@ -44,6 +44,9 @@ export interface ReadingsSource {
   readingsSince(since: number, now: number): Reading[];
   /** The Trace of a job, or null when none is stored. */
   trace(taskId: string): Trace | null;
+  /** Once per Reading recorded (a ReadingRecorder's `reading`). */
+  on(event: "change", listener: (reading: Reading) => void): unknown;
+  off(event: "change", listener: (reading: Reading) => void): unknown;
 }
 
 export interface ApiServerOptions {
@@ -108,6 +111,7 @@ type Handler = (req: IncomingMessage, res: ServerResponse, url: URL) => void | P
 export function createApiServer(options: ApiServerOptions): Server {
   const logger = options.logger ?? console;
   const historyChanges = options.history === undefined ? undefined : new ChangeFanOut<[]>(options.history);
+  const readingChanges = options.readings === undefined ? undefined : new ChangeFanOut<[Reading]>(options.readings);
   const events: EventStreamLimits = {
     keepAliveMs: options.keepAliveMs ?? 15_000,
     maxBacklogBytes: options.maxEventBacklogBytes ?? 1024 * 1024,
@@ -116,7 +120,7 @@ export function createApiServer(options: ApiServerOptions): Server {
   };
   const routes: Record<string, Partial<Record<string, Handler>>> = {
     "/api/status": { GET: (_req, res) => sendJson(res, 200, options.store.snapshot) },
-    "/api/events": { GET: (req, res) => streamEvents(req, res, options.store, historyChanges, events, logger) },
+    "/api/events": { GET: (req, res) => streamEvents(req, res, options.store, historyChanges, readingChanges, events, logger) },
     "/api/command": { POST: (req, res) => runCommand(req, res, options.control) },
   };
   const camera = options.camera;
@@ -209,7 +213,8 @@ interface ChangeSource<Args extends unknown[]> {
 /**
  * One `change` listener on a source for all SSE clients, so their number (up
  * to maxEventClients) is not bounded by the emitter's listener-leak warning
- * (used for the history, whose HistorySync keeps the default limit of 10).
+ * (used for the history, whose HistorySync keeps the default limit of 10,
+ * and for the Readings).
  */
 class ChangeFanOut<Args extends unknown[]> {
   readonly #source: ChangeSource<Args>;
@@ -243,7 +248,8 @@ interface EventStreamLimits {
 
 /**
  * Sends the current snapshot, then every change, as `status` events, and a
- * `history` event (empty data) after each sync that stored something. A client
+ * `history` event (empty data) after each sync that stored something, and a
+ * `reading` event with each Reading recorded. A client
  * that does not read is dropped once its backlog passes the limit, so it
  * cannot grow server memory without bound.
  */
@@ -252,6 +258,7 @@ function streamEvents(
   res: ServerResponse,
   store: SnapshotSource,
   history: ChangeFanOut<[]> | undefined,
+  readings: ChangeFanOut<[Reading]> | undefined,
   limits: EventStreamLimits,
   logger: Logger,
 ): void {
@@ -274,6 +281,7 @@ function streamEvents(
   };
   const send = (snapshot: StatusSnapshot) => write(`event: status\ndata: ${JSON.stringify(snapshot)}\n\n`);
   const sendHistory = () => write("event: history\ndata: {}\n\n");
+  const sendReading = (reading: Reading) => write(`event: reading\ndata: ${JSON.stringify(reading)}\n\n`);
   const keepAlive = setInterval(() => write(": keep-alive\n\n"), limits.keepAliveMs);
   keepAlive.unref();
   req.socket.setTimeout(0);
@@ -282,9 +290,11 @@ function streamEvents(
     clearInterval(keepAlive);
     store.off("change", send);
     history?.off(sendHistory);
+    readings?.off(sendReading);
   });
   store.on("change", send);
   history?.on(sendHistory);
+  readings?.on(sendReading);
   send(store.snapshot);
 }
 
