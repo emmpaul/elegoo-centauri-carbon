@@ -49,7 +49,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
   - a known trace answers with `partial`, an unknown id answers 404 `not-found`, and a missing id answers 400;
   - no token answers 401, and `POST` answers 405.
 - [x] 4.2 Send the `reading` event on `/api/events` through a `ChangeFanOut` over the recorder (D5). Verify in `test/http-server.test.ts` that a connected stream receives `event: reading` with the Reading's JSON, and that the `status` and `history` events are unchanged.
-- [ ] 4.3 Document both routes, the Reading fields, the Trace answer, the limits, and the `reading` event in `docs/api.md`, including its errors table. Verify that each documented `curl` command runs as written against `pnpm start:fake` (after group 5) and answers what the page shows.
+- [x] 4.3 Document both routes, the Reading fields, the Trace answer, the limits, and the `reading` event in `docs/api.md`, including its errors table. Verify that each documented `curl` command runs as written against `pnpm start:fake` (after group 5) and answers what the page shows.
 
 ## 5. Fake printer
 

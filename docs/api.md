@@ -9,10 +9,12 @@ internet: anyone who can reach it can pause or stop prints.
 | Method | Path | What it does |
 | --- | --- | --- |
 | `GET` | `/api/status` | The current status snapshot, as JSON |
-| `GET` | `/api/events` | A Server-Sent Events stream of status snapshots and history changes |
+| `GET` | `/api/events` | A Server-Sent Events stream of status snapshots, history changes, and Readings |
 | `POST` | `/api/command` | Runs pause, resume, stop, or the light, and reports the result |
 | `GET` | `/api/history` | Past print jobs from the archive, newest first, a page at a time |
 | `GET` | `/api/history/thumbnail?id=<id>` | A job's stored thumbnail image |
+| `GET` | `/api/history/trace?id=<id>` | A job's Trace: its Readings and whether some are missing |
+| `GET` | `/api/readings?since=<ms>` | The Readings of the last hours, oldest first |
 | `GET` | `/camera` | The printer's camera as an MJPEG stream (`multipart/x-mixed-replace`) |
 
 The examples below use these two shell variables. Leave `TOKEN` empty if no
@@ -136,12 +138,24 @@ data: {}
 
 ```
 
+The stream also sends an event named `reading` each time the service records
+a Reading (see [Readings](#readings)), every 10 seconds while the printer is
+online, with that Reading as JSON in `data`. Append it to a chart rather than
+reloading `/api/readings`.
+
+```text
+event: reading
+data: {"t":1794600010000,"taskId":"c735768d-8d67-4ae2-8d07-05c0c05c4aa2","nozzle":220.4,...}
+
+```
+
 In a browser:
 
 ```js
 const events = new EventSource(`/api/events?token=${token}`);
 events.addEventListener("status", (e) => render(JSON.parse(e.data)));
 events.addEventListener("history", () => reloadHistory());
+events.addEventListener("reading", (e) => appendReading(JSON.parse(e.data)));
 ```
 
 ## Commands
@@ -323,16 +337,117 @@ curl -s -o thumbnail.png -w '%{http_code} %{content_type}\n' \
 # 200 image/png
 ```
 
+## Readings
+
+While the printer is online, the service records one Reading every 10
+seconds from the latest snapshot, and none while it is offline, so the time
+without contact stays a gap. Readings are kept in the same archive as the
+print history, so they survive a restart. Both routes read only the archive,
+need the token like every API route, and accept only `GET`.
+
+`GET /api/readings?since=<ms>` returns the Readings recorded at or after
+`since` (ms since the epoch), oldest first. Without `since` it returns the
+last 3 hours; a `since` older than 24 hours is moved to 24 hours ago, the most
+it answers. A `since` that isn't a whole number answers `400` with
+`bad-request`.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/readings?since=$(( $(date +%s) * 1000 - 3600000 ))"
+```
+
+```json
+{
+  "readings": [
+    {
+      "t": 1794600000000,
+      "taskId": "c735768d-8d67-4ae2-8d07-05c0c05c4aa2",
+      "nozzle": 220.4,
+      "nozzleTarget": 220,
+      "bed": 59.9,
+      "bedTarget": 60,
+      "chamber": 31.2,
+      "progress": 42,
+      "layer": 12,
+      "speed": 100,
+      "fanPart": 100,
+      "fanAux": 40,
+      "fanBox": 30,
+      "z": 2.4,
+      "machineState": { "name": "printing", "code": 1 },
+      "printState": { "name": "printing", "code": 13 },
+      "light": "on"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `t` | When the Reading was recorded, in ms since the epoch |
+| `taskId` | The job whose Trace holds the Reading (below), or `null` |
+| `nozzle`, `bed`, `chamber` | Temperatures in °C |
+| `nozzleTarget`, `bedTarget` | Target temperatures in °C |
+| `progress` | Job progress in percent |
+| `layer` | Current layer |
+| `speed` | Print speed in percent |
+| `fanPart`, `fanAux`, `fanBox` | Part-cooling, auxiliary, and chamber fan speeds in percent |
+| `z` | Z height in mm |
+| `machineState`, `printState` | Named states, as in the [status snapshot](#status-snapshot) |
+| `light` | Chamber light: `on`, `off`, or `unknown` |
+
+A value the printer hadn't reported is `null`.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/readings?since=yesterday"
+# {"error":{"code":"bad-request","message":"since must be a whole number of ms since the epoch"}}
+```
+
+A job's **Trace** is its Readings: those taken while the printer reports its
+task id, heat-up included, and those of the 15 minutes after the job ends (the
+cool-down), unless another job starts first. `GET /api/history/trace?id=<id>`
+returns it, for a past job or the running one:
+
+```sh
+ID=$(curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/status" | sed -n 's/.*"taskId":"\([^"]*\)".*/\1/p')
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/history/trace?id=$ID"
+```
+
+```json
+{
+  "taskId": "c735768d-8d67-4ae2-8d07-05c0c05c4aa2",
+  "partial": false,
+  "readings": [{ "t": 1794600000000, "taskId": "c735768d-8d67-4ae2-8d07-05c0c05c4aa2", "nozzle": 220.4, "...": "..." }]
+}
+```
+
+`readings` are the Trace's Readings, oldest first, with the fields above.
+`partial` is `true` when two consecutive Readings are more than 30 seconds
+apart: the service wasn't running or the printer was offline for part of the
+job. An id with no stored Trace answers `404` with `not-found`, and a missing
+or empty `id` answers `400` with `bad-request`.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/history/trace?id=unknown-id"
+# {"error":{"code":"not-found","message":"no stored trace for unknown-id"}}
+```
+
+Limits: Readings outside any Trace are deleted once older than 24 hours.
+Traces are kept with their job, under a cap of 2,000,000 stored Readings; over
+it, the service deletes whole Traces, the oldest jobs' first and never the
+running job's, and those jobs stay listed by `/api/history`. Past jobs
+recorded before this version, or while the service was down, have no Trace.
+The 24-hour window is about 8,640 Readings, roughly 2 MB of JSON.
+
 ## Errors
 
 Errors have the body `{"error":{"code":"<code>","message":"<text>"}}`:
 
 | Status | `code` | When |
 | --- | --- | --- |
-| 400 | `bad-request` | The request target isn't a valid URL, the body isn't a JSON object, the action is unknown, `on` is missing for the light, the body is over 4 KiB, or a history `limit`, `before`, or thumbnail `id` isn't valid |
+| 400 | `bad-request` | The request target isn't a valid URL, the body isn't a JSON object, the action is unknown, `on` is missing for the light, the body is over 4 KiB, a history `limit`, `before`, or thumbnail `id` isn't valid, a readings `since` isn't a whole number, or a trace `id` is missing |
 | 400 | `confirmation-required` | Stop without `"confirm": true` |
 | 401 | `unauthorized` | Missing or wrong token |
-| 404 | `not-found` | Unknown path, or no stored thumbnail for the id |
+| 404 | `not-found` | Unknown path, or no stored thumbnail or Trace for the id |
 | 405 | `method-not-allowed` | Wrong method; the `Allow` header lists the right one |
 | 409 | `not-allowed` | The command doesn't fit the current print state, or the printer isn't online |
 | 502 | `camera-unavailable` | The camera can't be reached or doesn't answer within 10 seconds |
