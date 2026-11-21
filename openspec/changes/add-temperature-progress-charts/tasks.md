@@ -53,7 +53,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 
 ## 5. Fake printer
 
-- [ ] 5.1 Make `scripts/fake-print-simulation.ts` push `PrintSpeedPct` (100, with a 130 stretch), fans that follow the layer (the part fan from layer 3), and `CurrenCoord` with Z following the layer, and keep `test/support/fake-printer.ts` replaying fixtures unchanged (D10). Verify that `pnpm start:fake` serves `/api/status` with non-null speed, fans, and Z, and that `/api/readings` grows by one Reading every 10 s.
+- [x] 5.1 Make `scripts/fake-print-simulation.ts` push `PrintSpeedPct` (100, with a 130 stretch), fans that follow the layer (the part fan from layer 3), and `CurrenCoord` with Z following the layer, and keep `test/support/fake-printer.ts` replaying fixtures unchanged (D10). Verify that `pnpm start:fake` serves `/api/status` with non-null speed, fans, and Z, and that `/api/readings` grows by one Reading every 10 s.
 
 ## 6. Dashboard charts
 
