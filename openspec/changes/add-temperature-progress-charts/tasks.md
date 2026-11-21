@@ -10,7 +10,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
   - the scenario push gives speed 100, fans 100/40/30, and Z 12.4;
   - a missing or `"1,2"` `CurrenCoord` gives Z null, with the other fields still updated;
   - `emptySnapshot()` holds nulls.
-- [ ] 1.2 Update the snapshot example and field table in `docs/api.md`, and the "Normalized live status" note in `docs/sdcp-protocol.md` if it lists the fields the service reads. Verify that `curl` on `/api/status` against `pnpm start:fake` shows the new fields as documented.
+- [x] 1.2 Update the snapshot example and field table in `docs/api.md`, and the "Normalized live status" note in `docs/sdcp-protocol.md` if it lists the fields the service reads. Verify that `curl` on `/api/status` against `pnpm start:fake` shows the new fields as documented.
 
 ## 2. Archive: Readings storage
 

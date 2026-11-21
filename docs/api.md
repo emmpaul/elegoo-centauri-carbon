@@ -77,6 +77,9 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/status"
     "bed": { "current": 59.9, "target": 60 },
     "chamber": { "current": 30.5, "target": 0 }
   },
+  "speed": 100,
+  "fans": { "part": 85, "aux": 0, "box": 68 },
+  "z": 9.79,
   "light": "on",
   "errorCode": null,
   "updatedAt": 1794608894794
@@ -93,6 +96,9 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/status"
 | `layer` | Current and total layer |
 | `elapsed`, `remaining` | Seconds |
 | `temperatures` | °C, current and target, for nozzle, bed, and chamber |
+| `speed` | Print speed in percent |
+| `fans` | Fan speeds in percent: `part` (the part-cooling fan), `aux` (auxiliary), and `box` (chamber) |
+| `z` | Z height in mm, from the toolhead coordinates; `null` when the printer reports none or they are malformed |
 | `light` | Chamber light: `on`, `off`, or `unknown` |
 | `errorCode` | Raw error code of the current or last job (0 is no error); `null` until known |
 | `updatedAt` | When the last status message arrived, in ms since the epoch; `null` before the first |
