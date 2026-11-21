@@ -1,0 +1,124 @@
+// The Charts section of the dashboard (web/charts.ts): the chart model of the
+// spec's scenarios, read on UTC, with synthetic Readings every 10 s.
+process.env.TZ = "UTC";
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { Reading } from "../src/history-store.ts";
+import type { PrintStateName } from "../src/status-store.ts";
+import "./support/web-modules.ts";
+
+const { chartModel } = await import("../web/charts.ts");
+
+const MIN = 60_000;
+/** 2026-11-13 at hh:mm UTC. */
+const at = (hh: number, mm: number, ss = 0) => Date.UTC(2026, 10, 13, hh, mm, ss);
+
+const PRINT_CODES: Partial<Record<PrintStateName, number>> = { printing: 13, paused: 6, preparing: 16, idle: 0 };
+
+/** A printing Reading at `t`, with a variant's fields on top. */
+function reading(t: number, patch: Partial<Reading> & { state?: PrintStateName } = {}): Reading {
+  const { state = "printing", ...rest } = patch;
+  return {
+    t,
+    taskId: "task-1",
+    nozzle: 210.1,
+    nozzleTarget: 210,
+    bed: 59.9,
+    bedTarget: 60,
+    chamber: 30.5,
+    progress: 42,
+    layer: 210,
+    speed: 100,
+    fanPart: 100,
+    fanAux: 40,
+    fanBox: 30,
+    z: 42.2,
+    machineState: { name: state === "idle" ? "idle" : "printing", code: state === "idle" ? 0 : 1 },
+    printState: { name: state, code: PRINT_CODES[state] ?? null },
+    light: "on",
+    ...rest,
+  };
+}
+
+/** One Reading every 10 s from `from` to `to` (inclusive), each built by `make`. */
+function every10s(from: number, to: number, make: (t: number) => Reading = (t) => reading(t)): Reading[] {
+  const out: Reading[] = [];
+  for (let t = from; t <= to; t += 10_000) out.push(make(t));
+  return out;
+}
+
+describe("chart model", () => {
+  it("leaves one offline gap from 16:20 to 16:28, with no segment crossing it", () => {
+    const readings = [...every10s(at(16, 0), at(16, 20)), ...every10s(at(16, 28), at(16, 40))];
+    const model = chartModel(readings, "1h", at(16, 40));
+    assert.deepEqual(model.gaps, [{ from: at(16, 20), to: at(16, 28) }]);
+    for (const panel of model.panels) {
+      for (const series of panel.series) {
+        assert.equal(series.segments.length, 2, `${series.key} is split at the gap`);
+        for (const segment of series.segments) {
+          const crosses = segment.some(([t], i) => i > 0 && segment[i - 1]![0] <= at(16, 20) && t >= at(16, 28));
+          assert.equal(crosses, false, `${series.key} does not cross the gap`);
+        }
+      }
+    }
+  });
+
+  it("shades a paused span from 15:10 to 15:20", () => {
+    const readings = every10s(at(15, 0), at(15, 30), (t) => reading(t, { state: t >= at(15, 10) && t < at(15, 20) ? "paused" : "printing" }));
+    const model = chartModel(readings, "1h", at(15, 30));
+    const paused = model.states.filter((s) => s.state === "paused");
+    assert.deepEqual(paused, [{ from: at(15, 10), to: at(15, 20), state: "paused", label: "Paused", shaded: true }]);
+    assert.ok(model.states.filter((s) => s.state === "printing").every((s) => !s.shaded));
+  });
+
+  it("names a material change on the strip and shades it", () => {
+    const readings = every10s(at(15, 0), at(15, 5), (t) => reading(t, { machineState: { name: t >= at(15, 2) ? "loading-material" : "printing", code: t >= at(15, 2) ? 10 : 1 } }));
+    const material = chartModel(readings, "1h", at(15, 5)).states.find((s) => s.state === "material");
+    assert.equal(material?.label, "Material change");
+    assert.equal(material?.shaded, true);
+  });
+
+  it("gives hidden series no segments, and hides a heater's target with it", () => {
+    const readings = every10s(at(15, 0), at(15, 10));
+    const model = chartModel(readings, "1h", at(15, 10), new Set(["fanAux", "nozzle"]));
+    const series = Object.fromEntries(model.panels.flatMap((p) => p.series).map((s) => [s.key, s]));
+    for (const key of ["fanAux", "nozzle", "nozzleTarget"]) {
+      assert.equal(series[key]!.hidden, true, key);
+      assert.deepEqual(series[key]!.segments, [], key);
+    }
+    assert.equal(series.bed!.segments.length, 1);
+    assert.equal(series.bedTarget!.dashed, true);
+  });
+
+  it("gives each chart one y scale: Temperatures in °C, Job 0 to 100 %", () => {
+    const model = chartModel(every10s(at(15, 0), at(15, 10)), "1h", at(15, 10));
+    const [temperatures, job] = model.panels;
+    assert.equal(temperatures.unit, "°C");
+    assert.deepEqual([temperatures.y.min, temperatures.y.max], [0, 250]);
+    assert.deepEqual(temperatures.series.map((s) => s.key), ["nozzle", "nozzleTarget", "bed", "bedTarget", "chamber"]);
+    assert.equal(job.unit, "%");
+    assert.deepEqual([job.y.min, job.y.max], [0, 100]);
+    assert.deepEqual(job.series.map((s) => s.key), ["progress", "speed", "fanPart", "fanAux", "fanBox"]);
+  });
+
+  it("shares one time scale: fixed ranges end now, This job starts at its first Reading, a Trace ends at its last", () => {
+    const readings = every10s(at(15, 0), at(15, 30));
+    assert.deepEqual([chartModel(readings, "3h", at(15, 40)).t0, chartModel(readings, "3h", at(15, 40)).t1], [at(12, 40), at(15, 40)]);
+    assert.deepEqual([chartModel(readings, "job", at(15, 40)).t0, chartModel(readings, "job", at(15, 40)).t1], [at(15, 0), at(15, 40)]);
+    const trace = chartModel(readings, "trace", at(18, 0));
+    assert.deepEqual([trace.t0, trace.t1], [at(15, 0), at(15, 30)]);
+    assert.deepEqual(trace.gaps, [], "a Trace has no trailing gap to now");
+    assert.deepEqual(chartModel(readings, "job", at(15, 40)).gaps, [{ from: at(15, 30), to: at(15, 40) }], "silence up to now is offline");
+  });
+
+  it("puts time ticks on whole local steps", () => {
+    const model = chartModel(every10s(at(14, 0), at(17, 0)), "3h", at(17, 0, 30));
+    assert.deepEqual(model.timeTicks.map((t) => t.label), ["14:30", "15:00", "15:30", "16:00", "16:30", "17:00"]);
+  });
+
+  it("marks the light's on spans", () => {
+    const readings = every10s(at(15, 0), at(15, 10), (t) => reading(t, { light: t < at(15, 5) ? "on" : "off" }));
+    assert.deepEqual(chartModel(readings, "1h", at(15, 10)).light, [{ from: at(15, 0), to: at(15, 5) }]);
+  });
+});

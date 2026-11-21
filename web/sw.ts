@@ -20,6 +20,7 @@ const SHELL = [
   "/stop-slide.js",
   "/commands.js",
   "/history.js",
+  "/charts.js",
   "/src/control-rules.ts",
   "/style.css",
   "/manifest.webmanifest",

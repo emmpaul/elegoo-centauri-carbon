@@ -57,7 +57,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 
 ## 6. Dashboard charts
 
-- [ ] 6.1 Add `web/charts.ts` with `chartModel(readings, range, now, hidden)` (D7): segments split at gaps > 30 s, target steps, state, light, and gap spans, a shared time scale, and axis ticks. Add `/charts.js` to `src/dashboard-files.ts` and to the `SHELL` list in `web/sw.ts`. Verify `test/charts.test.ts`:
+- [x] 6.1 Add `web/charts.ts` with `chartModel(readings, range, now, hidden)` (D7): segments split at gaps > 30 s, target steps, state, light, and gap spans, a shared time scale, and axis ticks. Add `/charts.js` to `src/dashboard-files.ts` and to the `SHELL` list in `web/sw.ts`. Verify `test/charts.test.ts`:
   - the offline scenario gives one gap span from 16:20 to 16:28 and no segment crossing it;
   - the pause scenario gives a paused span;
   - hidden series give no segments;
