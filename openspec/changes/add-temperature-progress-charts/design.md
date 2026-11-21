@@ -148,8 +148,15 @@ is acceptable on a LAN (see Risks).
 History section. It uses the History section's structure and classes
 (`hist__head`-style header, chevron), and its open state is stored under `charts-open`.
 
-*Why:* grilling Q19 (b). Nothing above the fold moves, so states a1 to h2 and their
+*Why:* grilling Q19 (b). Nothing above the fold moves, so states a1 to f2 and their
 references stay valid, and the stop slide never moves away from the thumb.
+
+*Exception, h1 and h2:* those states scroll History to the top, and History sits at the
+end of the page, so the scroll stops early and the shot shows what lies just above
+History. With Charts in between, that area now shows the Charts section (even collapsed,
+its header pushes History down), so the h1 and h2 shots change by design. Their
+references are retaken from the approved implementation, with the `i1` to `i5` ones
+(task 7.3).
 
 ### D7. `web/charts.ts`: a pure model, a thin renderer, a loader
 

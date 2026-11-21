@@ -66,7 +66,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 - [x] 6.3 Add the renderer (SVG through `createElementNS`, no `innerHTML`), the readout model (nearest Reading within 30 s, otherwise "offline"; layer and Z included), and the legend toggles with `aria-pressed`. Verify in `test/charts.test.ts` that the readout of the 15:42 scenario lists every field, and that a time inside a gap reads "offline".
 - [ ] 6.4 Add the Charts `<details>` between the status sheet and History in `web/index.html`, in History's style, open by default, with its state in `localStorage` under `charts-open` (D6). Add `ChartsLoader` (D7): "This job" from the trace route, the other ranges from `/api/readings`, appending `reading` events, reloading on reconnect, and no request while closed. Verify:
   - `test/charts.test.ts` covers the range default (a job running gives "This job", idle gives "3 h" with "This job" disabled);
-  - `node scripts/visual-check.ts` reports a1 to h2 at their previous shares, so the visible area is unchanged.
+  - `node scripts/visual-check.ts` reports a1 to f2 at their previous shares, so the visible area is unchanged; h1 and h2 change by design (D6) and show the Charts section above History.
 - [ ] 6.5 Add the table view toggle (one row per minute, a header row, every series, layer, and Z). Verify in `test/charts.test.ts` that 30 minutes of Readings give 30 table rows with the expected columns.
 - [ ] 6.6 Make history rows expandable (a button with `aria-expanded`) and show the job's Trace with the same charts, "Partial" when flagged, and "No chart for this print" on a 404, in `web/history.ts` and `web/app.ts`. Verify in `test/dashboard-history.test.ts` that the three outcomes render as specified.
 - [ ] 6.7 Add the visual-check ids `i1` to `i5` to `scripts/visual-check.ts` with a fixed synthetic Readings mock, scrolled to the Charts section (D10), and list them in the script header and in `AGENTS.md`. Verify that `node scripts/visual-check.ts i1 i2 i3 i4 i5` produces both themes per id with no horizontal scroll at 360 px.
@@ -75,7 +75,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 
 - [ ] 7.1 Update `README.md` (dashboard features) and `ROADMAP.md`: the charts item leaves "Later", and a "Prometheus `/metrics`" item stays as later work. Verify by reading both files: no remaining mention of in-memory-only charts.
 - [ ] 7.2 End-to-end check: `pnpm typecheck`, `pnpm test`, then `pnpm start:fake`, the dashboard opened at 360 px and at 1280 px in both themes, and every chart behaviour from the dashboard spec tried by hand: open and close remembered, the four ranges, the cursor, the legend, the table, a gap after `kill -USR2` twice, and a history row's Trace. Report any mismatch before review.
-- [ ] 7.3 After the user approves the screens, copy the `i1` to `i5` shots to `docs/design/reference/` as the references (grilling Q16). Verify that `node scripts/visual-check.ts i1 i2 i3 i4 i5` reports a share near 0 for each.
+- [ ] 7.3 After the user approves the screens, copy the `i1` to `i5` shots, and the new `h1` and `h2` shots (D6), to `docs/design/reference/` as the references (grilling Q16). Verify that `node scripts/visual-check.ts h1 h2 i1 i2 i3 i4 i5` reports a share near 0 for each.
 
 ## Workflow follow-up
 

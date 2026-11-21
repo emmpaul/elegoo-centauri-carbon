@@ -53,7 +53,8 @@ charts" item of `ROADMAP.md`, extended to the job values and to past jobs.
 - **History.** Opening a past job in the History section shows its Trace with the same
   charts.
 - **Visual check.** New `visual-check` states for the Charts section, with references
-  taken from the approved implementation.
+  taken from the approved implementation. The h1 and h2 references are retaken too,
+  since the Charts section now sits above History in their shots.
 - **Fake printer.** The fake printer pushes speed, fans, and Z, so `pnpm start:fake` draws
   every series.
 
