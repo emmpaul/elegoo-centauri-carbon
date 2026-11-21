@@ -8,7 +8,7 @@ import type { Reading } from "../src/history-store.ts";
 import type { PrintStateName } from "../src/status-store.ts";
 import "./support/web-modules.ts";
 
-const { chartModel } = await import("../web/charts.ts");
+const { chartModel, chartReadout, readoutText } = await import("../web/charts.ts");
 
 const MIN = 60_000;
 /** 2026-11-13 at hh:mm UTC. */
@@ -120,5 +120,44 @@ describe("chart model", () => {
   it("marks the light's on spans", () => {
     const readings = every10s(at(15, 0), at(15, 10), (t) => reading(t, { light: t < at(15, 5) ? "on" : "off" }));
     assert.deepEqual(chartModel(readings, "1h", at(15, 10)).light, [{ from: at(15, 0), to: at(15, 5) }]);
+  });
+});
+
+describe("chart readout", () => {
+  const readings = [...every10s(at(15, 30), at(15, 50)), ...every10s(at(15, 58), at(16, 10))];
+
+  it("lists every field of the Reading nearest 15:42", () => {
+    const view = chartReadout(readings, at(15, 42, 4));
+    assert.deepEqual(view, {
+      time: "15:42",
+      offline: false,
+      state: "Printing",
+      light: "Light on",
+      fields: [
+        { key: "nozzle", label: "Nozzle", value: "210.1° / 210°" },
+        { key: "bed", label: "Bed", value: "59.9° / 60°" },
+        { key: "chamber", label: "Chamber", value: "30.5°" },
+        { key: "progress", label: "Progress", value: "42%" },
+        { key: "speed", label: "Speed", value: "100%" },
+        { key: "fanPart", label: "Part fan", value: "100%" },
+        { key: "fanAux", label: "Aux fan", value: "40%" },
+        { key: "fanBox", label: "Chamber fan", value: "30%" },
+        { key: "layer", label: "Layer", value: "210" },
+        { key: "z", label: "Z", value: "42.2 mm" },
+      ],
+    });
+    assert.equal(readoutText(view), "15:42 · Printing · Light on · Nozzle 210.1° / 210° · Bed 59.9° / 60° · Chamber 30.5° · Progress 42% · Speed 100% · Part fan 100% · Aux fan 40% · Chamber fan 30% · Layer 210 · Z 42.2 mm");
+  });
+
+  it("reads offline for a time inside a gap", () => {
+    const view = chartReadout(readings, at(15, 54));
+    assert.deepEqual(view, { time: "15:54", offline: true, state: null, light: null, fields: [] });
+    assert.equal(readoutText(view), "15:54 · offline");
+  });
+
+  it("leaves a hidden series out", () => {
+    const keys = chartReadout(readings, at(15, 42), new Set(["fanAux"])).fields.map((f) => f.key);
+    assert.ok(!keys.includes("fanAux"));
+    assert.ok(keys.includes("fanBox"));
   });
 });

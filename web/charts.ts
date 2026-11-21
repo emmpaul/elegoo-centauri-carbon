@@ -236,3 +236,224 @@ export function chartModel(readings: Reading[], span: ChartSpan, now: number, hi
     ],
   };
 }
+
+// ---- Readout (spec: Chart cursor and legend) ----
+
+/** One value of the readout. */
+export interface ReadoutField {
+  key: string;
+  label: string;
+  value: string;
+}
+
+/** The readout under the charts: the nearest Reading's values, or "offline" with none near. */
+export interface ReadoutView {
+  time: string;
+  offline: boolean;
+  state: string | null;
+  light: string | null;
+  fields: ReadoutField[];
+}
+
+/** The Reading nearest `t` within 30 s, or null (readings oldest first). */
+export function nearestReading(readings: Reading[], t: number): Reading | null {
+  let lo = 0;
+  let hi = readings.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (readings[mid]!.t < t) lo = mid + 1;
+    else hi = mid;
+  }
+  let best: Reading | null = null;
+  for (const candidate of [readings[lo - 1], readings[lo]]) {
+    if (candidate !== undefined && (best === null || Math.abs(candidate.t - t) < Math.abs(best.t - t))) best = candidate;
+  }
+  return best !== null && Math.abs(best.t - t) <= READING_GAP_MS ? best : null;
+}
+
+const NONE = "—";
+const round1 = (v: number) => String(Math.round(v * 10) / 10);
+
+function withUnit(value: number | null, unit: string): string {
+  return value === null ? NONE : `${unit === "°" ? round1(value) : Math.round(value)}${unit}`;
+}
+
+/**
+ * The readout at time `t`: the nearest Reading's time, state, light, every
+ * visible series (a heater with its target), layer, and Z height; "offline"
+ * when no Reading lies within 30 s.
+ */
+export function chartReadout(readings: Reading[], t: number, hidden: ReadonlySet<string> = new Set()): ReadoutView {
+  const reading = nearestReading(readings, t);
+  if (reading === null) return { time: clock(t), offline: true, state: null, light: null, fields: [] };
+  const fields: ReadoutField[] = [];
+  for (const def of [...TEMPERATURE_SERIES, ...JOB_SERIES]) {
+    if (def.targetOf !== undefined || hidden.has(def.key)) continue;
+    let value = withUnit(def.get(reading), def.unit);
+    const target = TEMPERATURE_SERIES.find((s) => s.targetOf === def.key)?.get(reading);
+    if (target !== undefined && target !== null) value += target === 0 ? " / off" : ` / ${round1(target)}°`;
+    fields.push({ key: def.key, label: def.label, value });
+  }
+  fields.push({ key: "layer", label: "Layer", value: reading.layer === null ? NONE : String(reading.layer) });
+  fields.push({ key: "z", label: "Z", value: reading.z === null ? NONE : `${Math.round(reading.z * 100) / 100} mm` });
+  return { time: clock(reading.t), offline: false, state: readingState(reading).label, light: reading.light === "unknown" ? null : `Light ${reading.light}`, fields };
+}
+
+/** The readout as one line. */
+export function readoutText(view: ReadoutView | null): string {
+  if (view === null) return "Touch or hover a chart to read its values.";
+  if (view.offline) return `${view.time} · offline`;
+  return [view.time, view.state, view.light, ...view.fields.map((f) => `${f.label} ${f.value}`)].filter((part) => part !== null).join(" · ");
+}
+
+// ---- Renderer (design D7): SVG built with createElementNS, never innerHTML ----
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const PLOT = { left: 32, right: 8, top: 12, bottom: 18 };
+const PANEL_HEIGHT: Record<PanelModel["id"], number> = { temperatures: 150, job: 130 };
+let instances = 0;
+
+function el<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, parent?: Element): SVGElementTagNameMap[K] {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+  parent?.append(node);
+  return node;
+}
+
+function html<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, parent?: Element, text?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  parent?.append(node);
+  return node;
+}
+
+export interface ChartsOptions {
+  hidden: ReadonlySet<string>;
+  /** Initial cursor time, or null. */
+  cursor: number | null;
+  /** A legend toggle was pressed. */
+  toggle(key: SeriesKey): void;
+  /** The cursor moved (null when it left), so the page can keep it across renders. */
+  moved?(t: number | null): void;
+}
+
+export interface ChartsHandle {
+  setCursor(t: number | null): void;
+}
+
+/**
+ * Draws both charts of `model` into `root` (emptied first): per chart its
+ * title, plot, and legend toggles, then one readout. Touching, dragging, or
+ * hovering a plot moves the cursor on both charts and updates the readout.
+ */
+export function renderCharts(root: HTMLElement, model: ChartModel, options: ChartsOptions): ChartsHandle {
+  const id = `chart-${++instances}`;
+  const width = Math.max(240, Math.floor(root.clientWidth || 328));
+  const w = width - PLOT.left - PLOT.right;
+  const x = (t: number) => PLOT.left + ((t - model.t0) / (model.t1 - model.t0)) * w;
+  const cursors: SVGLineElement[] = [];
+  root.replaceChildren();
+
+  for (const panel of model.panels) {
+    const height = PANEL_HEIGHT[panel.id];
+    const h = height - PLOT.top - PLOT.bottom;
+    const y = (v: number) => PLOT.top + h - ((v - panel.y.min) / (panel.y.max - panel.y.min)) * h;
+    const box = html("div", "chart", root);
+    box.dataset.panel = panel.id;
+    const title = html("div", "chart__title", box, panel.title);
+    html("span", "chart__unit", title, panel.unit);
+    const plot = html("div", "chart__plot", box);
+    const svg = el("svg", { class: "chart__svg", viewBox: `0 0 ${width} ${height}`, width, height, role: "img", "aria-label": `${panel.title} chart, ${clock(model.t0)} to ${clock(model.t1)}; the table view lists its values` }, plot);
+    const defs = el("defs", {}, svg);
+    const hatch = el("pattern", { id: `${id}-hatch`, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
+    el("line", { x1: 0, y1: 0, x2: 0, y2: 6, class: "chart__hatch" }, hatch);
+    const clip = el("clipPath", { id: `${id}-${panel.id}-clip` }, defs);
+    el("rect", { x: PLOT.left, y: PLOT.top, width: w, height: h }, clip);
+
+    for (const tick of panel.y.ticks) {
+      el("line", { x1: PLOT.left, x2: PLOT.left + w, y1: y(tick.value), y2: y(tick.value), class: "chart__grid" }, svg);
+      el("text", { x: PLOT.left - 5, y: y(tick.value) + 3, class: "chart__axis", "text-anchor": "end" }, svg).textContent = tick.label;
+    }
+    for (const tick of model.timeTicks) {
+      el("text", { x: x(tick.value), y: height - 4, class: "chart__axis", "text-anchor": "middle" }, svg).textContent = tick.label;
+    }
+    for (const span of model.states) {
+      if (span.state === "idle") continue;
+      const sx = x(span.from);
+      const sw = Math.max(0.5, x(span.to) - sx);
+      el("rect", { x: sx, y: 0, width: sw, height: 5, class: "chart__state", "data-shaded": String(span.shaded) }, svg);
+      if (span.shaded) el("rect", { x: sx, y: PLOT.top, width: sw, height: h, class: "chart__shade" }, svg);
+    }
+    for (const span of model.light) el("rect", { x: x(span.from), y: 7, width: Math.max(0.5, x(span.to) - x(span.from)), height: 2, class: "chart__light" }, svg);
+    for (const gap of model.gaps) {
+      const gx = x(gap.from);
+      const gw = x(gap.to) - gx;
+      el("rect", { x: gx, y: PLOT.top, width: gw, height: h, fill: `url(#${id}-hatch)` }, svg);
+      if (gw >= 44) el("text", { x: gx + gw / 2, y: PLOT.top + 12, class: "chart__axis chart__offline", "text-anchor": "middle" }, svg).textContent = "offline";
+    }
+    const lines = el("g", { "clip-path": `url(#${id}-${panel.id}-clip)` }, svg);
+    for (const series of panel.series) {
+      let d = "";
+      for (const segment of series.segments) {
+        segment.forEach(([t, v], i) => {
+          const px = x(t).toFixed(1);
+          const py = y(v).toFixed(1);
+          d += i === 0 ? `M${px},${py}` : series.step ? `H${px}V${py}` : `L${px},${py}`;
+        });
+      }
+      if (d === "") continue;
+      el("path", { d, class: "chart__line", stroke: series.color, "data-dashed": String(series.dashed), "data-key": series.key }, lines);
+    }
+    const cursor = el("line", { x1: 0, x2: 0, y1: PLOT.top, y2: PLOT.top + h, class: "chart__cursor", visibility: "hidden" }, svg);
+    cursors.push(cursor);
+
+    const legend = html("div", "chart__legend", box);
+    for (const series of panel.series) {
+      if (series.dashed) continue;
+      const key = html("button", "chart__key", legend);
+      key.type = "button";
+      key.setAttribute("aria-pressed", String(!series.hidden));
+      const swatch = html("i", "chart__swatch", key);
+      swatch.style.background = series.color;
+      key.append(series.label);
+      key.addEventListener("click", () => options.toggle(series.key));
+    }
+    if (panel.series.some((s) => s.dashed)) {
+      const target = html("span", "chart__key chart__key--static", legend);
+      html("i", "chart__swatch chart__swatch--dash", target);
+      target.append("target");
+    }
+
+    const move = (event: PointerEvent) => {
+      const rect = svg.getBoundingClientRect();
+      const scale = rect.width / width || 1;
+      const f = ((event.clientX - rect.left) / scale - PLOT.left) / w;
+      handle.setCursor(f < 0 || f > 1 ? null : model.t0 + f * (model.t1 - model.t0));
+    };
+    plot.addEventListener("pointerdown", move);
+    plot.addEventListener("pointermove", (event) => {
+      if (event.pointerType === "mouse" || event.buttons !== 0) move(event);
+    });
+    plot.addEventListener("pointerleave", (event) => {
+      if (event.pointerType === "mouse") handle.setCursor(null);
+    });
+  }
+  const readout = html("div", "chart__readout", root);
+
+  const handle: ChartsHandle = {
+    setCursor(t) {
+      for (const line of cursors) {
+        line.setAttribute("visibility", t === null ? "hidden" : "visible");
+        if (t !== null) {
+          line.setAttribute("x1", x(t).toFixed(1));
+          line.setAttribute("x2", x(t).toFixed(1));
+        }
+      }
+      readout.textContent = readoutText(t === null ? null : chartReadout(model.readings, t, options.hidden));
+      options.moved?.(t);
+    },
+  };
+  handle.setCursor(options.cursor !== null && options.cursor >= model.t0 && options.cursor <= model.t1 ? options.cursor : null);
+  return handle;
+}

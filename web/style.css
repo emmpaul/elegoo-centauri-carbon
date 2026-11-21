@@ -1405,6 +1405,156 @@ body {
   height: 1px;
 }
 
+/* ---- Charts (design D7, D8): two SVG charts on one time axis, their legends, and the readout.
+   Series use --series-*; states, light, and gaps use neutral ink only. ---- */
+.chart + .chart {
+  margin-top: 14px;
+}
+
+.chart__title {
+  margin-bottom: 4px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.chart__unit {
+  margin-left: 6px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+/* Vertical scroll stays with the page; horizontal drags move the cursor. */
+.chart__plot {
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chart__svg {
+  display: block;
+  max-width: 100%;
+  overflow: visible;
+}
+
+.chart__axis {
+  font-family: var(--font-ui);
+  font-size: 10px;
+  fill: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart__offline {
+  fill: var(--text-2);
+}
+
+.chart__grid {
+  stroke: var(--line);
+}
+
+.chart__hatch {
+  stroke: var(--text-4);
+  stroke-width: 2;
+  opacity: 0.45;
+}
+
+.chart__state {
+  fill: var(--text-3);
+  opacity: 0.4;
+}
+
+.chart__state[data-shaded="true"] {
+  opacity: 0.9;
+}
+
+.chart__shade {
+  fill: var(--text-3);
+  opacity: 0.12;
+}
+
+.chart__light {
+  fill: var(--text-3);
+  opacity: 0.6;
+}
+
+.chart__line {
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+
+.chart__line[data-dashed="true"] {
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
+}
+
+.chart__cursor {
+  stroke: var(--text-2);
+  stroke-width: 1;
+}
+
+.chart__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 4px;
+}
+
+.chart__key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--neutral-ring);
+  border-radius: 999px;
+  background: var(--neutral-tint);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.chart__key:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+
+.chart__key[aria-pressed="false"] {
+  color: var(--text-4);
+  text-decoration: line-through;
+}
+
+.chart__key[aria-pressed="false"] .chart__swatch {
+  opacity: 0.35;
+}
+
+.chart__key--static {
+  border-color: transparent;
+  background: none;
+  cursor: default;
+}
+
+.chart__swatch {
+  flex: none;
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.chart__swatch--dash {
+  background: repeating-linear-gradient(90deg, var(--text-2) 0 3px, transparent 3px 6px);
+}
+
+.chart__readout {
+  min-height: 2.8em;
+  margin-top: 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---- Token screen: app mark, title, field with Show/Hide, Connect ---- */
 .tok {
   box-sizing: border-box;
