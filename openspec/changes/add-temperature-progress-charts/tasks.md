@@ -6,7 +6,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 
 ## 1. Snapshot fields
 
-- [ ] 1.1 Add `speed`, `fans: { part, aux, box }`, and `z` to `StatusSnapshot` in `src/status-store.ts`, filled from `PrintSpeedPct`, `CurrentFanSpeed`, and the third part of `CurrenCoord` (D9). Verify with new cases in `test/status-store.test.ts`:
+- [x] 1.1 Add `speed`, `fans: { part, aux, box }`, and `z` to `StatusSnapshot` in `src/status-store.ts`, filled from `PrintSpeedPct`, `CurrentFanSpeed`, and the third part of `CurrenCoord` (D9). Verify with new cases in `test/status-store.test.ts`:
   - the scenario push gives speed 100, fans 100/40/30, and Z 12.4;
   - a missing or `"1,2"` `CurrenCoord` gives Z null, with the other fields still updated;
   - `emptySnapshot()` holds nulls.

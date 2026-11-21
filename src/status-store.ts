@@ -102,6 +102,12 @@ export interface StatusSnapshot {
   /** Seconds. */
   remaining: number | null;
   temperatures: { nozzle: Temperature; bed: Temperature; chamber: Temperature };
+  /** Print speed percent (`PrintInfo.PrintSpeedPct`). */
+  speed: number | null;
+  /** Fan speeds in percent (`CurrentFanSpeed`): part (`ModelFan`), auxiliary, and chamber (`BoxFan`). */
+  fans: { part: number | null; aux: number | null; box: number | null };
+  /** Z height in mm, the third part of `CurrenCoord` (`"x,y,z"`); null when missing or malformed. */
+  z: number | null;
   light: "on" | "off" | "unknown";
   /**
    * Raw `ErrorStatusReason` of the current (or last) job from its Cmd 321
@@ -127,6 +133,9 @@ export function emptySnapshot(connection: ConnectionState = "connecting"): Statu
     elapsed: null,
     remaining: null,
     temperatures: { nozzle: { ...none }, bed: { ...none }, chamber: { ...none } },
+    speed: null,
+    fans: { part: null, aux: null, box: null },
+    z: null,
     light: "unknown",
     errorCode: null,
     updatedAt: null,
@@ -151,6 +160,7 @@ export function normalizeStatus(
   const totalTicks = num(info.TotalTicks);
   const light = isObject(status.LightStatus) ? num(status.LightStatus.SecondLight) : null;
   const rawProgress = num(info.Progress);
+  const fans = isObject(status.CurrentFanSpeed) ? status.CurrentFanSpeed : {};
 
   return {
     connection,
@@ -169,6 +179,9 @@ export function normalizeStatus(
       bed: { current: temp(status.TempOfHotbed), target: temp(status.TempTargetHotbed) },
       chamber: { current: temp(status.TempOfBox), target: temp(status.TempTargetBox) },
     },
+    speed: num(info.PrintSpeedPct),
+    fans: { part: num(fans.ModelFan), aux: num(fans.AuxiliaryFan), box: num(fans.BoxFan) },
+    z: zHeight(status.CurrenCoord),
     light: light === 1 ? "on" : light === 0 ? "off" : "unknown",
     errorCode,
     updatedAt,
@@ -285,6 +298,15 @@ function num(value: unknown): number | null {
 
 function temp(value: unknown): number | null {
   return isNumber(value) ? Math.round(value * 10) / 10 : null;
+}
+
+/** Z from a `CurrenCoord` string `"x,y,z"`: null unless the third part is a finite number. */
+function zHeight(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const part = value.split(",")[2]?.trim();
+  if (part === undefined || part === "") return null;
+  const z = Number(part);
+  return Number.isFinite(z) ? z : null;
 }
 
 function nonEmpty(value: unknown): string | null {

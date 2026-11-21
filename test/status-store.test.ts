@@ -38,6 +38,9 @@ describe("StatusStore with recorded status pushes", () => {
         bed: { current: 60.8, target: 0 },
         chamber: { current: 28.7, target: 0 },
       },
+      speed: 100,
+      fans: { part: 0, aux: 0, box: 0 },
+      z: 98.79,
       light: "on",
       errorCode: null,
       updatedAt: T,
@@ -61,6 +64,9 @@ describe("StatusStore with recorded status pushes", () => {
         bed: { current: 70, target: 70 },
         chamber: { current: 29.5, target: 0 },
       },
+      speed: 100,
+      fans: { part: 78, aux: 0, box: 68 },
+      z: 0.84,
       light: "on",
       errorCode: null,
       updatedAt: T,
@@ -84,6 +90,9 @@ describe("StatusStore with recorded status pushes", () => {
         bed: { current: 60, target: 60 },
         chamber: { current: 30.6, target: 0 },
       },
+      speed: 100,
+      fans: { part: 85, aux: 0, box: 68 },
+      z: 9.79,
       light: "on",
       errorCode: null,
       updatedAt: T,
@@ -107,6 +116,9 @@ describe("StatusStore with recorded status pushes", () => {
         bed: { current: 69.6, target: 0 },
         chamber: { current: 31.6, target: 0 },
       },
+      speed: 100,
+      fans: { part: 0, aux: 0, box: 0 },
+      z: 98.79,
       light: "on",
       errorCode: null,
       updatedAt: T,
@@ -204,6 +216,9 @@ describe("StatusStore error code from Cmd 321 task detail", () => {
         bed: { current: 70, target: 70 },
         chamber: { current: 29.5, target: 0 },
       },
+      speed: 100,
+      fans: { part: 78, aux: 0, box: 68 },
+      z: 0.84,
       light: "on",
       errorCode: 45,
       updatedAt: T,
@@ -254,6 +269,50 @@ describe("StatusStore error code from Cmd 321 task detail", () => {
     store.applyTaskDetail(taskDetailFrame("print-complete.json", 28));
     assert.equal(store.snapshot.errorCode, 0);
     assert.equal(store.snapshot.printState.name, "completed");
+  });
+});
+
+/** The spec's "Speed, fans, and height" push: connect-printing.json#9 with synthetic speed, fans, and coordinates. */
+function speedFansCoordPush(): StatusMessage {
+  const message = statusFrame("connect-printing.json", 9);
+  (message.Status.PrintInfo as Record<string, unknown>).PrintSpeedPct = 100;
+  message.Status.CurrentFanSpeed = { ModelFan: 100, AuxiliaryFan: 40, BoxFan: 30 };
+  message.Status.CurrenCoord = "120.00,95.50,12.40";
+  return message;
+}
+
+describe("StatusStore speed, fans, and Z height", () => {
+  it("reads speed, the three fans, and Z from the push", () => {
+    const snapshot = snapshotOf(speedFansCoordPush());
+    assert.equal(snapshot.speed, 100);
+    assert.deepEqual(snapshot.fans, { part: 100, aux: 40, box: 30 });
+    assert.equal(snapshot.z, 12.4);
+  });
+
+  for (const [label, coord] of [
+    ["missing", undefined],
+    ["two parts", "1,2"],
+    ["not a number", "1,2,abc"],
+    ["an empty third part", "1,2,"],
+  ] as const) {
+    it(`gives Z null when CurrenCoord is ${label}, with the other fields still updated`, () => {
+      const message = speedFansCoordPush();
+      if (coord === undefined) delete message.Status.CurrenCoord;
+      else message.Status.CurrenCoord = coord;
+      const snapshot = snapshotOf(message);
+      assert.equal(snapshot.z, null);
+      assert.equal(snapshot.speed, 100);
+      assert.deepEqual(snapshot.fans, { part: 100, aux: 40, box: 30 });
+      assert.equal(snapshot.progress, 53);
+      assert.equal(snapshot.temperatures.nozzle.current, 250.8);
+    });
+  }
+
+  it("holds nulls in the empty snapshot", () => {
+    const snapshot = emptySnapshot();
+    assert.equal(snapshot.speed, null);
+    assert.deepEqual(snapshot.fans, { part: null, aux: null, box: null });
+    assert.equal(snapshot.z, null);
   });
 });
 
