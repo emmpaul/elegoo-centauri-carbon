@@ -11,7 +11,7 @@ import {
   jobFromDetail,
   parseHistoryCursor,
 } from "../src/history-store.ts";
-import type { JobRecord } from "../src/history-store.ts";
+import type { JobRecord, Reading } from "../src/history-store.ts";
 import { loadFixture } from "./support/fake-printer.ts";
 
 /** The 26 `HistoryDetailList` entries of `print-complete.json#28`. */
@@ -39,6 +39,33 @@ function syntheticEntry(overrides: Record<string, unknown>): Record<string, unkn
     ...overrides,
   };
 }
+
+/** A Reading of a job printing layer 12, at `t` ms. */
+function reading(t: number, overrides: Partial<Reading> = {}): Reading {
+  return {
+    t,
+    taskId: "synthetic-1",
+    nozzle: 220.5,
+    nozzleTarget: 220,
+    bed: 59.8,
+    bedTarget: 60,
+    chamber: 31.2,
+    progress: 42,
+    layer: 12,
+    speed: 100,
+    fanPart: 100,
+    fanAux: 40,
+    fanBox: 30,
+    z: 2.4,
+    machineState: { name: "printing", code: 1 },
+    printState: { name: "printing", code: 13 },
+    light: "on",
+    ...overrides,
+  };
+}
+
+const T0 = 1_794_600_000_000;
+const HOUR = 60 * 60 * 1000;
 
 const dir = mkdtempSync(join(tmpdir(), "ecc-history-"));
 after(() => {
@@ -437,6 +464,77 @@ describe("HistoryStore thumbnails", () => {
     store.putThumbnail("synthetic-1", "image/png", png(3, 9));
     store.upsert(records([syntheticEntry({ TaskStatus: 1 })]));
     assert.equal(store.thumbnail("synthetic-1")?.bytes.byteLength, 3);
+    store.close();
+  });
+});
+
+describe("HistoryStore readings", () => {
+  it("returns Readings oldest first, round-tripping every field", () => {
+    const store = HistoryStore.open(":memory:");
+    const idle = reading(T0 + 20_000, {
+      taskId: null,
+      nozzle: null,
+      nozzleTarget: null,
+      bed: 25,
+      bedTarget: 0,
+      chamber: null,
+      progress: null,
+      layer: null,
+      speed: null,
+      fanPart: null,
+      fanAux: 0,
+      fanBox: null,
+      z: null,
+      machineState: { name: "idle", code: 0 },
+      printState: { name: "completed", code: 9 },
+      light: "off",
+    });
+    const unknown = reading(T0 + 10_000, {
+      machineState: { name: "unknown", code: null },
+      printState: { name: "unknown", code: null },
+      light: "unknown",
+    });
+    const printing = reading(T0);
+    for (const item of [idle, printing, unknown]) assert.equal(store.addReading(item), true);
+    assert.deepEqual(store.readingsSince(T0, T0 + HOUR), [printing, unknown, idle]);
+    assert.deepEqual(store.readingsSince(T0 + 10_000, T0 + HOUR), [unknown, idle]);
+    store.close();
+  });
+
+  it("clamps since to the last 24 hours", () => {
+    const store = HistoryStore.open(":memory:");
+    const now = T0 + 30 * HOUR;
+    for (const hours of [0, 5, 6, 29]) store.addReading(reading(T0 + hours * HOUR, { taskId: null }));
+    assert.deepEqual(store.readingsSince(0, now).map((item) => item.t), [T0 + 6 * HOUR, T0 + 29 * HOUR]);
+    assert.deepEqual(store.readingsSince(now - HOUR, now).map((item) => item.t), [T0 + 29 * HOUR]);
+    store.close();
+  });
+
+  it("marks a Trace with a 40 s gap partial and one with 10 s steps complete", () => {
+    const store = HistoryStore.open(":memory:");
+    for (let i = 0; i < 6; i++) store.addReading(reading(T0 + i * 10_000, { taskId: "steady" }));
+    for (const offset of [0, 10_000, 50_000, 60_000]) {
+      store.addReading(reading(T0 + HOUR + offset, { taskId: "gapped" }));
+    }
+    store.addReading(reading(T0 + 2 * HOUR, { taskId: null }));
+
+    const steady = store.trace("steady");
+    assert.equal(steady?.taskId, "steady");
+    assert.equal(steady?.partial, false);
+    assert.deepEqual(steady?.readings.map((item) => item.t), [0, 1, 2, 3, 4, 5].map((i) => T0 + i * 10_000));
+
+    const gapped = store.trace("gapped");
+    assert.equal(gapped?.partial, true);
+    assert.equal(gapped?.readings.length, 4);
+    assert.equal(store.trace("unknown"), null);
+    store.close();
+  });
+
+  it("ignores a duplicate time without throwing", () => {
+    const store = HistoryStore.open(":memory:");
+    assert.equal(store.addReading(reading(T0)), true);
+    assert.equal(store.addReading(reading(T0, { nozzle: 100 })), false);
+    assert.deepEqual(store.readingsSince(T0, T0 + HOUR), [reading(T0)]);
     store.close();
   });
 });

@@ -81,6 +81,25 @@ const PRINT_STATES_ACTIVE: Record<number, PrintStateName> = {
 /** Machine states during which a job is running (the material change, 10, happens mid-job). */
 const ACTIVE_MACHINE_CODES = new Set([1, 10]);
 
+/** Names a machine state code ("unknown" for a code the reference does not list). */
+export function namedMachineState(code: number | null): NamedCode<MachineStateName> {
+  return { name: (code !== null && MACHINE_STATES[code]) || "unknown", code };
+}
+
+/**
+ * Names a print state code, read under the active table when a job is
+ * running (`active`) and under the idle one otherwise.
+ */
+export function namedPrintState(code: number | null, active: boolean): NamedCode<PrintStateName> {
+  const name = code === null ? undefined : (active ? PRINT_STATES_ACTIVE : PRINT_STATES_IDLE)[code];
+  return { name: name ?? "unknown", code };
+}
+
+/** Whether a job is running under this machine state code. */
+export function isActiveMachineState(code: number | null): boolean {
+  return code !== null && ACTIVE_MACHINE_CODES.has(code);
+}
+
 export interface Temperature {
   current: number | null;
   target: number | null;
@@ -154,8 +173,7 @@ export function normalizeStatus(
   const machineCode = codes[0] ?? null;
   const active = codes.some((code) => ACTIVE_MACHINE_CODES.has(code));
   const info = isObject(status.PrintInfo) ? status.PrintInfo : {};
-  const printCode = num(info.Status);
-  const printName = printCode === null ? undefined : (active ? PRINT_STATES_ACTIVE : PRINT_STATES_IDLE)[printCode];
+  const printState = namedPrintState(num(info.Status), active);
   const currentTicks = num(info.CurrentTicks);
   const totalTicks = num(info.TotalTicks);
   const light = isObject(status.LightStatus) ? num(status.LightStatus.SecondLight) : null;
@@ -165,12 +183,12 @@ export function normalizeStatus(
   return {
     connection,
     printerName,
-    machineState: { name: (machineCode !== null && MACHINE_STATES[machineCode]) || "unknown", code: machineCode },
-    printState: { name: printName ?? "unknown", code: printCode },
+    machineState: namedMachineState(machineCode),
+    printState,
     taskId: nonEmpty(info.TaskId),
     fileName: nonEmpty(info.Filename),
     // The printer resets Progress to 0 on completion; the web UI shows 100 then.
-    progress: printName === "completed" ? 100 : rawProgress,
+    progress: printState.name === "completed" ? 100 : rawProgress,
     layer: { current: num(info.CurrentLayer), total: num(info.TotalLayer) },
     elapsed: currentTicks === null ? null : Math.round(currentTicks),
     remaining: currentTicks === null || totalTicks === null ? null : Math.max(0, Math.round(totalTicks - currentTicks)),

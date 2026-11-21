@@ -18,7 +18,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
   - a new file reports `user_version` 2;
   - a v1 file holding jobs and a thumbnail upgrades to 2 with the same `list()` and `thumbnail()` answers;
   - a file set to version 3 is still refused, naming both versions.
-- [ ] 2.2 Add `addReading`, `readingsSince(since, now)`, and `trace(taskId)` to `HistoryStore` (D3, D5). States go out named, and `trace` computes `partial` (a gap > 30 s) and answers null for an unknown id. Verify in `test/history-store.test.ts`:
+- [x] 2.2 Add `addReading`, `readingsSince(since, now)`, and `trace(taskId)` to `HistoryStore` (D3, D5). States go out named, and `trace` computes `partial` (a gap > 30 s) and answers null for an unknown id. Verify in `test/history-store.test.ts`:
   - Readings come back oldest first, round-tripping every field;
   - `since` is clamped to 24 h;
   - a Trace with a 40 s gap is partial and one with 10 s steps is not;
