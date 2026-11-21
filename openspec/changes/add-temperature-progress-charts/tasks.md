@@ -14,7 +14,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 
 ## 2. Archive: Readings storage
 
-- [ ] 2.1 Add schema step 2 (the `readings` table and partial index, D3) to `MIGRATIONS` in `src/history-store.ts`. Verify in `test/history-store.test.ts`:
+- [x] 2.1 Add schema step 2 (the `readings` table and partial index, D3) to `MIGRATIONS` in `src/history-store.ts`. Verify in `test/history-store.test.ts`:
   - a new file reports `user_version` 2;
   - a v1 file holding jobs and a thumbnail upgrades to 2 with the same `list()` and `thumbnail()` answers;
   - a file set to version 3 is still refused, naming both versions.

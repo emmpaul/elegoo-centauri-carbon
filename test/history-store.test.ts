@@ -61,25 +61,55 @@ function versionOf(path: string): number {
 }
 
 describe("HistoryStore.open", () => {
-  it("knows schema version 1", () => {
-    assert.equal(SCHEMA_VERSION, 1);
+  it("knows schema version 2", () => {
+    assert.equal(SCHEMA_VERSION, 2);
   });
 
-  it("reports version 1 for a :memory: archive", () => {
+  it("reports version 2 for a :memory: archive", () => {
     const store = HistoryStore.open(":memory:");
-    assert.equal(store.schemaVersion(), 1);
+    assert.equal(store.schemaVersion(), 2);
     store.close();
   });
 
-  it("creates a new file at version 1", () => {
+  it("creates a new file at version 2", () => {
     const path = tempFile();
     const store = HistoryStore.open(path);
-    assert.equal(store.schemaVersion(), 1);
+    assert.equal(store.schemaVersion(), 2);
     store.close();
-    assert.equal(versionOf(path), 1);
+    assert.equal(versionOf(path), 2);
   });
 
-  it("reopens a version 1 file unchanged", () => {
+  it("upgrades a version 1 file holding jobs and a thumbnail to version 2", () => {
+    const path = tempFile();
+    const store = HistoryStore.open(path);
+    store.upsert(records([
+      syntheticEntry({ TaskId: "old-1", BeginTime: 1794500000 }),
+      syntheticEntry({ TaskId: "old-2", BeginTime: 1794600000 }),
+    ]));
+    store.putThumbnail("old-2", "image/png", new Uint8Array([1, 2, 3]));
+    const listed = store.list(null, 20);
+    const thumbnail = store.thumbnail("old-2");
+    store.close();
+
+    // Back to the version 1 schema: step 2 only adds the readings table and its index.
+    const db = new DatabaseSync(path);
+    db.exec("DROP TABLE readings; PRAGMA user_version = 1");
+    db.close();
+    assert.equal(versionOf(path), 1);
+
+    const upgraded = HistoryStore.open(path);
+    assert.equal(upgraded.schemaVersion(), 2);
+    assert.deepEqual(upgraded.list(null, 20), listed);
+    assert.deepEqual(upgraded.thumbnail("old-2"), thumbnail);
+    upgraded.close();
+    assert.equal(versionOf(path), 2);
+    const check = new DatabaseSync(path, { readOnly: true });
+    const names = check.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'readings%' ORDER BY name").all();
+    check.close();
+    assert.deepEqual(names.map((row) => row.name), ["readings", "readings_task"]);
+  });
+
+  it("reopens a version 2 file unchanged", () => {
     const path = tempFile();
     HistoryStore.open(path).close();
     const before = new DatabaseSync(path, { readOnly: true });
@@ -87,7 +117,7 @@ describe("HistoryStore.open", () => {
     before.close();
 
     HistoryStore.open(path).close();
-    assert.equal(versionOf(path), 1);
+    assert.equal(versionOf(path), 2);
     const again = new DatabaseSync(path, { readOnly: true });
     assert.deepEqual(again.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name").all(), schema);
     again.close();
@@ -96,19 +126,19 @@ describe("HistoryStore.open", () => {
   it("refuses a file with a newer version and leaves it at that version", () => {
     const path = tempFile();
     const db = new DatabaseSync(path);
-    db.exec("PRAGMA user_version = 2");
+    db.exec("PRAGMA user_version = 3");
     db.close();
 
     assert.throws(
       () => HistoryStore.open(path),
       (error: Error) => {
+        assert.match(error.message, /version 3/);
         assert.match(error.message, /version 2/);
-        assert.match(error.message, /version 1/);
         assert.ok(error.message.includes(path), error.message);
         return true;
       },
     );
-    assert.equal(versionOf(path), 2);
+    assert.equal(versionOf(path), 3);
   });
 
   it(

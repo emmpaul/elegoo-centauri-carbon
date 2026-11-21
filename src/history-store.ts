@@ -29,6 +29,18 @@ const MIGRATIONS: readonly string[] = [
      bytes BLOB NOT NULL,
      size INTEGER NOT NULL
    );`,
+  // Readings (design D3 of add-temperature-progress-charts): one row every 10 s,
+  // `task_id` naming the Trace it belongs to. No foreign key to `jobs`: a Trace
+  // starts before its job row exists, and a job may never be synced.
+  `CREATE TABLE readings (
+     t INTEGER PRIMARY KEY,
+     task_id TEXT,
+     nozzle REAL, nozzle_target REAL, bed REAL, bed_target REAL, chamber REAL,
+     progress INTEGER, layer INTEGER, speed INTEGER,
+     fan_part INTEGER, fan_aux INTEGER, fan_box INTEGER,
+     z REAL, machine_state INTEGER, print_state INTEGER, light INTEGER
+   );
+   CREATE INDEX readings_task ON readings (task_id, t) WHERE task_id IS NOT NULL;`,
 ];
 
 /** The schema version this code writes and reads. */
