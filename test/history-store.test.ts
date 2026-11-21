@@ -538,3 +538,48 @@ describe("HistoryStore readings", () => {
     store.close();
   });
 });
+
+describe("HistoryStore.pruneReadings", () => {
+  it("deletes untraced Readings older than 24 hours and keeps traced ones", () => {
+    const store = HistoryStore.open(":memory:");
+    const now = T0 + 30 * HOUR;
+    for (let hours = 0; hours <= 30; hours++) store.addReading(reading(T0 + hours * HOUR, { taskId: null }));
+    store.addReading(reading(T0 + 30 * 60_000, { taskId: "old-job" }));
+
+    assert.equal(store.pruneReadings(now, null), 6);
+    assert.deepEqual(
+      store.readingsSince(0, now).map((item) => item.t),
+      Array.from({ length: 25 }, (_, i) => T0 + (6 + i) * HOUR),
+    );
+    assert.equal(store.trace("old-job")?.readings.length, 1);
+    store.close();
+  });
+
+  it("deletes the oldest Traces whole under the cap, never the current one, and keeps the jobs", () => {
+    const store = HistoryStore.open(":memory:", { readingsMaxRows: 10 });
+    const ids = ["job-1", "job-2", "job-3", "job-4"];
+    store.upsert(records(ids.map((id, i) => syntheticEntry({ TaskId: id, BeginTime: 1794600000 + i * 3600 }))));
+    // job-1 runs first but is still the current job; each Trace holds 4 Readings.
+    ids.forEach((id, i) => {
+      for (let n = 0; n < 4; n++) store.addReading(reading(T0 + i * HOUR + n * 10_000, { taskId: id }));
+    });
+    store.addReading(reading(T0 + 5 * HOUR, { taskId: null }));
+
+    // 17 rows: job-2 goes (13), then job-3 (9); job-1 is current, so it stays.
+    assert.equal(store.pruneReadings(T0 + 6 * HOUR, "job-1"), 8);
+    assert.equal(store.trace("job-1")?.readings.length, 4);
+    assert.equal(store.trace("job-2"), null);
+    assert.equal(store.trace("job-3"), null);
+    assert.equal(store.trace("job-4")?.readings.length, 4);
+    assert.equal(store.readingsSince(0, T0 + 6 * HOUR).length, 9);
+    assert.deepEqual(store.list(null, 20).jobs.map((job) => job.id), ["job-4", "job-3", "job-2", "job-1"]);
+
+    // Without a current job, the oldest Trace goes next.
+    store.addReading(reading(T0 + 5 * HOUR + 10_000, { taskId: null }));
+    store.addReading(reading(T0 + 5 * HOUR + 20_000, { taskId: null }));
+    assert.equal(store.pruneReadings(T0 + 6 * HOUR, null), 4);
+    assert.equal(store.trace("job-1"), null);
+    assert.equal(store.trace("job-4")?.readings.length, 4);
+    store.close();
+  });
+});

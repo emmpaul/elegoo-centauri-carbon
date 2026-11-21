@@ -23,7 +23,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
   - `since` is clamped to 24 h;
   - a Trace with a 40 s gap is partial and one with 10 s steps is not;
   - a duplicate `t` is ignored without throwing.
-- [ ] 2.3 Add `pruneReadings(now, currentTaskId)` with injectable `readingsMaxRows` and a 24 h untraced age (D4). Verify in `test/history-store.test.ts`:
+- [x] 2.3 Add `pruneReadings(now, currentTaskId)` with injectable `readingsMaxRows` and a 24 h untraced age (D4). Verify in `test/history-store.test.ts`:
   - untraced Readings older than 24 h go and traced ones stay;
   - with a cap of 10 rows, the oldest Traces are deleted whole, the current task's Trace is never deleted, and the jobs stay in `list()`.
 

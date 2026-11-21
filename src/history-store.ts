@@ -60,6 +60,8 @@ const THUMBNAIL_DROPPED = 1_000_000;
 export interface HistoryStoreOptions {
   /** Cap on the total size of the stored thumbnails; the oldest jobs' go first. */
   thumbnailTotalBytes?: number;
+  /** Cap on the number of stored Readings; whole Traces go, the oldest first. */
+  readingsMaxRows?: number;
 }
 
 /** A stored thumbnail. */
@@ -76,6 +78,12 @@ export interface ThumbnailRequest {
 
 /** The longest span `readingsSince` reaches back from now (spec: Readings API). */
 export const READINGS_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** Readings outside any Trace older than this are pruned (design D4). */
+export const UNTRACED_READINGS_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Default cap on the stored Readings; over it, the oldest Traces go first (design D4). */
+export const READINGS_MAX_ROWS = 2_000_000;
 
 /** Two consecutive Readings of a Trace further apart than this make it partial (design D2). */
 export const TRACE_GAP_MS = 30_000;
@@ -248,10 +256,12 @@ export function jobOutcome(taskStatus: number, errorCode: number): JobOutcome {
 export class HistoryStore {
   readonly #db: DatabaseSync;
   readonly #thumbnailTotalBytes: number;
+  readonly #readingsMaxRows: number;
 
-  private constructor(db: DatabaseSync, thumbnailTotalBytes: number) {
+  private constructor(db: DatabaseSync, thumbnailTotalBytes: number, readingsMaxRows: number) {
     this.#db = db;
     this.#thumbnailTotalBytes = thumbnailTotalBytes;
+    this.#readingsMaxRows = readingsMaxRows;
   }
 
   /**
@@ -277,7 +287,11 @@ export class HistoryStore {
       // A read-only file or directory fails here, at start-up, and not on the first write.
       db.exec("BEGIN IMMEDIATE; COMMIT");
       migrate(db, version);
-      return new HistoryStore(db, options.thumbnailTotalBytes ?? THUMBNAIL_TOTAL_BYTES);
+      return new HistoryStore(
+        db,
+        options.thumbnailTotalBytes ?? THUMBNAIL_TOTAL_BYTES,
+        options.readingsMaxRows ?? READINGS_MAX_ROWS,
+      );
     } catch (error) {
       db?.close();
       if (error instanceof NewerSchemaError) throw error;
@@ -469,6 +483,39 @@ export class HistoryStore {
     const readings = (rows as unknown as ReadingRow[]).map(toReading);
     const partial = readings.some((reading, i) => i > 0 && reading.t - readings[i - 1]!.t > TRACE_GAP_MS);
     return { taskId, partial, readings };
+  }
+
+  /**
+   * In one transaction, deletes the Readings outside any Trace older than
+   * {@link UNTRACED_READINGS_AGE_MS} before `now`, then, while more Readings
+   * than the cap remain, the whole Trace whose first Reading is oldest,
+   * never that of `currentTaskId`. Jobs stay in the archive. Returns how many
+   * Readings were deleted.
+   */
+  pruneReadings(now: number, currentTaskId: string | null): number {
+    let deleted = 0;
+    this.#transaction(() => {
+      deleted += Number(
+        this.#db
+          .prepare("DELETE FROM readings WHERE task_id IS NULL AND t < ?")
+          .run(now - UNTRACED_READINGS_AGE_MS).changes,
+      );
+      const count = this.#db.prepare("SELECT COUNT(*) AS count FROM readings");
+      const oldest = this.#db.prepare(
+        `SELECT task_id FROM readings WHERE task_id IS NOT NULL AND task_id IS NOT ?
+         GROUP BY task_id ORDER BY MIN(t) LIMIT 1`,
+      );
+      const drop = this.#db.prepare("DELETE FROM readings WHERE task_id = ?");
+      let total = (count.get() as { count: number }).count;
+      while (total > this.#readingsMaxRows) {
+        const row = oldest.get(currentTaskId) as { task_id: string } | undefined;
+        if (row === undefined) break;
+        const changes = Number(drop.run(row.task_id).changes);
+        deleted += changes;
+        total -= changes;
+      }
+    });
+    return deleted;
   }
 
   #transaction(work: () => void): void {
