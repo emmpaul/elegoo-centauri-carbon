@@ -69,7 +69,7 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
   - `node scripts/visual-check.ts` reports a1 to f2 at their previous shares, so the visible area is unchanged; h1 and h2 change by design (D6) and show the Charts section above History.
 - [x] 6.5 Add the table view toggle (one row per minute, a header row, every series, layer, and Z). Verify in `test/charts.test.ts` that 30 minutes of Readings give 30 table rows with the expected columns.
 - [x] 6.6 Make history rows expandable (a button with `aria-expanded`) and show the job's Trace with the same charts, "Partial" when flagged, and "No chart for this print" on a 404, in `web/history.ts` and `web/app.ts`. Verify in `test/dashboard-history.test.ts` that the three outcomes render as specified.
-- [ ] 6.7 Add the visual-check ids `i1` to `i5` to `scripts/visual-check.ts` with a fixed synthetic Readings mock, scrolled to the Charts section (D10), and list them in the script header and in `AGENTS.md`. Verify that `node scripts/visual-check.ts i1 i2 i3 i4 i5` produces both themes per id with no horizontal scroll at 360 px.
+- [x] 6.7 Add the visual-check ids `i1` to `i5` to `scripts/visual-check.ts` with a fixed synthetic Readings mock, scrolled to the Charts section (D10), and list them in the script header and in `AGENTS.md`. Verify that `node scripts/visual-check.ts i1 i2 i3 i4 i5` produces both themes per id with no horizontal scroll at 360 px.
 
 ## 7. Docs and integration
 
