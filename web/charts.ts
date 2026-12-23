@@ -457,3 +457,185 @@ export function renderCharts(root: HTMLElement, model: ChartModel, options: Char
   handle.setCursor(options.cursor !== null && options.cursor >= model.t0 && options.cursor <= model.t1 ? options.cursor : null);
   return handle;
 }
+
+// ---- Loader (design D7) ----
+
+/** Readings the section keeps in memory at most. */
+export const CHARTS_WINDOW_MS = 24 * HOUR;
+
+/** `loading` the range, `ready` (drawn, possibly with no Readings yet), or `error` (Retry repeats the request). */
+export type ChartsStatus = "closed" | "loading" | "ready" | "error";
+
+export interface ChartsState {
+  range: ChartRange;
+  /** A job is running, so "This job" can be chosen. */
+  jobAvailable: boolean;
+  readings: Reading[];
+  status: ChartsStatus;
+}
+
+/** "This job" while a job runs, "3 h" otherwise (spec: Chart time ranges). */
+export function defaultRange(jobRunning: boolean): ChartRange {
+  return jobRunning ? "job" : "3h";
+}
+
+/** The status line under the charts: its text, and whether it shows Retry; null hides it. */
+export function chartsStatusView(state: ChartsState): { message: string; retry: boolean } | null {
+  switch (state.status) {
+    case "loading":
+      return state.readings.length === 0 ? { message: "Loading…", retry: false } : null;
+    case "error":
+      return { message: "Charts unavailable", retry: true };
+    case "ready":
+      return state.readings.length === 0 ? { message: "No readings yet", retry: false } : null;
+    default:
+      return null;
+  }
+}
+
+/** What the loader needs from the page. */
+export interface ChartsHost {
+  /** Fetch with the access token. */
+  fetch(path: string): Promise<Response>;
+  /** The state changed: draw the section again. */
+  render(state: ChartsState): void;
+  /** The service answered 401: check the token again. */
+  unauthorized(): void;
+  now(): number;
+}
+
+/**
+ * Holds the section's range and Readings, in the shape of HistoryList: while
+ * open it loads the range once ("This job" from the running job's Trace, the
+ * others from /api/readings), then appends each `reading` event, and loads
+ * again on `reconnected()`. Closed, it requests nothing; Readings missed
+ * meanwhile are loaded on the next open. It touches no DOM.
+ */
+export class ChartsLoader {
+  state: ChartsState = { range: "3h", jobAvailable: false, readings: [], status: "closed" };
+  #host: ChartsHost;
+  #open = false;
+  /** Whether the first snapshot told which job runs; nothing loads before. */
+  #known = false;
+  #taskId: string | null = null;
+  /** The range the user picked; null follows the default. */
+  #chosen: ChartRange | null = null;
+  /** Whether `state.readings` is the current range's; false after a change while closed. */
+  #loaded = false;
+  /** Counts loads, so an answer for a replaced range is dropped. */
+  #generation = 0;
+
+  constructor(host: ChartsHost) {
+    this.#host = host;
+  }
+
+  /** The running job's id from the snapshot (null when idle): picks the default range and "This job"'s Trace. */
+  job(taskId: string | null): Promise<void> {
+    if (this.#known && taskId === this.#taskId) return Promise.resolve();
+    const jobChanged = this.#known && taskId !== this.#taskId;
+    this.#known = true;
+    this.#taskId = taskId;
+    if (taskId === null && this.#chosen === "job") this.#chosen = null;
+    const range = this.#chosen ?? defaultRange(taskId !== null);
+    const reload = range !== this.state.range || (range === "job" && jobChanged) || !this.#loaded;
+    this.state = { ...this.state, range, jobAvailable: taskId !== null };
+    if (reload) return this.#reloadIfOpen();
+    this.#host.render(this.state);
+    return Promise.resolve();
+  }
+
+  /** The section opened: loads the range unless it is current. */
+  open(): Promise<void> {
+    this.#open = true;
+    if (this.#loaded) return Promise.resolve();
+    return this.#reloadIfOpen();
+  }
+
+  /** The section closed: nothing loads until it opens again. */
+  close(): void {
+    this.#open = false;
+    this.#generation++;
+    if (this.state.status === "loading") this.#loaded = false;
+  }
+
+  /** A range chip was pressed; "This job" only while a job runs. */
+  select(range: ChartRange): Promise<void> {
+    if (range === "job" && this.#taskId === null) return Promise.resolve();
+    this.#chosen = range;
+    if (range === this.state.range) return Promise.resolve();
+    this.state = { ...this.state, range };
+    return this.#reloadIfOpen();
+  }
+
+  /** A `reading` event: extends the range with no request, or marks it stale while closed. */
+  reading(reading: Reading): void {
+    if (!this.#open || this.state.status !== "ready") {
+      this.#loaded = false;
+      return;
+    }
+    if (this.state.range === "job" && reading.taskId !== this.#taskId) return;
+    const last = this.state.readings.at(-1);
+    if (last !== undefined && reading.t <= last.t) return;
+    const since = this.#host.now() - CHARTS_WINDOW_MS;
+    const readings = [...this.state.readings.filter((r) => r.t >= since), reading];
+    this.#set({ ...this.state, readings });
+  }
+
+  /** The event stream came back: events may have been missed, so the range loads again. */
+  reconnected(): Promise<void> {
+    this.#loaded = false;
+    return this.#reloadIfOpen();
+  }
+
+  /** Repeats the failed request. */
+  retry(): Promise<void> {
+    return this.#reloadIfOpen();
+  }
+
+  #reloadIfOpen(): Promise<void> {
+    if (!this.#open || !this.#known) {
+      this.#loaded = false;
+      if (this.#open) this.#set({ ...this.state, status: "loading" });
+      else this.#host.render(this.state);
+      return Promise.resolve();
+    }
+    this.#loaded = true;
+    const generation = ++this.#generation;
+    this.#set({ ...this.state, readings: [], status: "loading" });
+    return this.#load(generation);
+  }
+
+  async #load(generation: number): Promise<void> {
+    const { range } = this.state;
+    const path =
+      range === "job"
+        ? `/api/history/trace?${new URLSearchParams({ id: this.#taskId ?? "" })}`
+        : `/api/readings?${new URLSearchParams({ since: String(this.#host.now() - RANGE_MS[range]) })}`;
+    let readings: Reading[] | null = null;
+    let unauthorized = false;
+    try {
+      const response = await this.#host.fetch(path);
+      if (response.status === 401) unauthorized = true;
+      else if (response.status === 404 && range === "job") readings = []; // no Reading of this job yet
+      else if (response.ok) {
+        const body = (await response.json()) as { readings?: unknown };
+        if (Array.isArray(body.readings)) readings = body.readings as Reading[];
+      }
+    } catch {
+      readings = null;
+    }
+    if (generation !== this.#generation) return; // replaced meanwhile
+    if (unauthorized) this.#host.unauthorized();
+    if (readings === null) {
+      this.#loaded = false;
+      this.#set({ ...this.state, readings: [], status: "error" });
+      return;
+    }
+    this.#set({ ...this.state, readings, status: "ready" });
+  }
+
+  #set(state: ChartsState): void {
+    this.state = state;
+    this.#host.render(state);
+  }
+}

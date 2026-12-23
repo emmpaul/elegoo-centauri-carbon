@@ -8,7 +8,7 @@ import type { Reading } from "../src/history-store.ts";
 import type { PrintStateName } from "../src/status-store.ts";
 import "./support/web-modules.ts";
 
-const { chartModel, chartReadout, readoutText } = await import("../web/charts.ts");
+const { ChartsLoader, chartModel, chartReadout, chartsStatusView, readoutText } = await import("../web/charts.ts");
 
 const MIN = 60_000;
 /** 2026-11-13 at hh:mm UTC. */
@@ -159,5 +159,79 @@ describe("chart readout", () => {
     const keys = chartReadout(readings, at(15, 42), new Set(["fanAux"])).fields.map((f) => f.key);
     assert.ok(!keys.includes("fanAux"));
     assert.ok(keys.includes("fanBox"));
+  });
+});
+
+describe("charts loader", () => {
+  const NOW = at(16, 0);
+
+  /** A loader over a stub fetch that answers `answer(path)`, recording every path. */
+  function loader(answer: (path: string) => Response = () => Response.json({ readings: [reading(NOW - 10_000)] })) {
+    const paths: string[] = [];
+    const host = {
+      fetch: async (path: string) => {
+        paths.push(path);
+        return answer(path);
+      },
+      render: () => undefined,
+      unauthorized: () => undefined,
+      now: () => NOW,
+    };
+    return { charts: new ChartsLoader(host), paths };
+  }
+
+  it("selects This job while a job runs, loading its Trace", async () => {
+    const { charts, paths } = loader();
+    await charts.open();
+    await charts.job("task-1");
+    assert.equal(charts.state.range, "job");
+    assert.equal(charts.state.jobAvailable, true);
+    assert.deepEqual(paths, ["/api/history/trace?id=task-1"]);
+    assert.equal(charts.state.status, "ready");
+  });
+
+  it("selects 3 h when idle, with This job disabled", async () => {
+    const { charts, paths } = loader();
+    await charts.open();
+    await charts.job(null);
+    assert.equal(charts.state.range, "3h");
+    assert.equal(charts.state.jobAvailable, false);
+    assert.deepEqual(paths, [`/api/readings?since=${NOW - 3 * 60 * MIN}`]);
+    await charts.select("job");
+    assert.equal(charts.state.range, "3h", "This job cannot be chosen while idle");
+  });
+
+  it("requests nothing while closed, and loads on open", async () => {
+    const { charts, paths } = loader();
+    await charts.job(null);
+    charts.reading(reading(NOW));
+    await charts.select("1h");
+    assert.deepEqual(paths, []);
+    await charts.open();
+    assert.deepEqual(paths, [`/api/readings?since=${NOW - 60 * MIN}`]);
+  });
+
+  it("appends a reading event without a request, and loads again on reconnect", async () => {
+    const { charts, paths } = loader();
+    await charts.open();
+    await charts.job("task-1");
+    charts.reading(reading(NOW));
+    assert.equal(charts.state.readings.length, 2);
+    assert.equal(paths.length, 1);
+    charts.reading(reading(NOW + 10_000, { taskId: "task-2" }));
+    assert.equal(charts.state.readings.length, 2, "another job's Reading stays out of This job");
+    await charts.reconnected();
+    assert.equal(paths.length, 2);
+  });
+
+  it("shows a job with no Reading yet as empty, and a failed request with Retry", async () => {
+    const empty = loader(() => Response.json({ error: { code: "not-found" } }, { status: 404 }));
+    await empty.charts.open();
+    await empty.charts.job("task-1");
+    assert.deepEqual(chartsStatusView(empty.charts.state), { message: "No readings yet", retry: false });
+    const failing = loader(() => Response.json({}, { status: 500 }));
+    await failing.charts.open();
+    await failing.charts.job(null);
+    assert.deepEqual(chartsStatusView(failing.charts.state), { message: "Charts unavailable", retry: true });
   });
 });

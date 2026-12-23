@@ -11,10 +11,14 @@ import { type ButtonView, type DashboardView, type Row, settledDashboardView, ty
 import { attachStopSlide } from "./stop-slide.js";
 import { Commands } from "./commands.js";
 import { HistoryList, type HistoryState, historyRowKey, historyRowView, historyStatusView } from "./history.js";
+import { type ChartRange, ChartsLoader, type ChartsState, chartModel, chartsStatusView, renderCharts } from "./charts.js";
+import type { Reading } from "../src/history-store.ts";
 
 const TOKEN_KEY = "printer-token";
 /** localStorage key of the History section's open or closed choice (design D8). */
 const HISTORY_OPEN_KEY = "history-open";
+/** localStorage key of the Charts section's open or closed choice (design D6). */
+const CHARTS_OPEN_KEY = "charts-open";
 /** Wait before reopening the event stream after the service closed it. */
 const RETRY_MS = 5000;
 /** Wait before trying the camera again after it failed (design D11). */
@@ -489,6 +493,92 @@ function setUpHistory(): void {
   details.open = open;
 }
 
+// ---- Charts section (design D6, D7) ----
+
+/** Legend keys switched off on this page. */
+const chartsHidden = new Set<string>();
+/** The cursor's time, kept across redraws; null when none is placed. */
+let chartsCursor: number | null = null;
+
+const chartsLoader = new ChartsLoader({
+  fetch: (path) => apiFetch(path),
+  render: renderChartsSection,
+  unauthorized: () => void connect(),
+  now: () => Date.now(),
+});
+
+function rangeButtons(): HTMLButtonElement[] {
+  return [...document.querySelectorAll<HTMLButtonElement>("[data-range]")];
+}
+
+/** Range chips, status line, and the charts of the loaded Readings. */
+function renderChartsSection(state: ChartsState): void {
+  for (const button of rangeButtons()) {
+    const range = button.dataset.range as ChartRange;
+    setAttr(button, "aria-pressed", String(range === state.range));
+    button.disabled = range === "job" && !state.jobAvailable;
+  }
+  const status = chartsStatusView(state);
+  field("chartsStatus").hidden = status === null;
+  setText("chartsMessage", status?.message ?? "");
+  field("chartsRetry").hidden = !status?.retry;
+  const body = field("chartsBody");
+  if (!field<HTMLDetailsElement>("charts").open || state.readings.length === 0) {
+    body.replaceChildren();
+    return;
+  }
+  const model = chartModel(state.readings, state.range, Date.now(), chartsHidden);
+  renderCharts(body, model, {
+    hidden: chartsHidden,
+    cursor: chartsCursor,
+    toggle(key) {
+      if (chartsHidden.has(key)) chartsHidden.delete(key);
+      else chartsHidden.add(key);
+      renderChartsSection(chartsLoader.state);
+    },
+    moved(t) {
+      chartsCursor = t;
+    },
+  });
+}
+
+/** Restores the open choice (open by default), and loads the range while open. */
+function setUpCharts(): void {
+  const details = field<HTMLDetailsElement>("charts");
+  details.addEventListener("toggle", () => {
+    try {
+      localStorage.setItem(CHARTS_OPEN_KEY, details.open ? "open" : "closed");
+    } catch {
+      // Storage blocked: the choice lasts for this page only.
+    }
+    if (details.open) void chartsLoader.open();
+    else {
+      chartsLoader.close();
+      renderChartsSection(chartsLoader.state);
+    }
+  });
+  for (const button of rangeButtons()) {
+    button.addEventListener("click", () => {
+      chartsCursor = null;
+      void chartsLoader.select(button.dataset.range as ChartRange);
+    });
+  }
+  field("chartsRetry").addEventListener("click", () => void chartsLoader.retry());
+  let resize = 0;
+  addEventListener("resize", () => {
+    cancelAnimationFrame(resize);
+    resize = requestAnimationFrame(() => renderChartsSection(chartsLoader.state));
+  });
+  let open = true;
+  try {
+    open = localStorage.getItem(CHARTS_OPEN_KEY) !== "closed";
+  } catch {
+    // Storage blocked: open, the default.
+  }
+  details.open = open;
+  if (open) void chartsLoader.open();
+}
+
 // ---- Theme (design D4) ----
 
 type Theme = "dark" | "light";
@@ -622,6 +712,9 @@ async function connect(): Promise<void> {
   serviceReachable = true;
   latest = (await response.json()) as StatusSnapshot;
   render();
+  void chartsLoader.job(latest.taskId);
+  // A reconnect may have missed reading events: load the range again.
+  if (connectedBefore) void chartsLoader.reconnected();
   // A reconnect may have missed history events (or followed a rejected token): read the list again.
   if (connectedBefore || historyList.state.status === "error") void historyList.changed();
   connectedBefore = true;
@@ -632,11 +725,17 @@ async function connect(): Promise<void> {
     serviceReachable = true;
     latest = JSON.parse((event as MessageEvent<string>).data) as StatusSnapshot;
     render();
+    void chartsLoader.job(latest.taskId);
   });
+  source.addEventListener("reading", (event) => chartsLoader.reading(JSON.parse((event as MessageEvent<string>).data) as Reading));
   source.addEventListener("history", () => void historyList.changed());
+  let opened = false;
   source.addEventListener("open", () => {
     serviceReachable = true;
     render();
+    // EventSource reconnected by itself: reading events may have been missed.
+    if (opened) void chartsLoader.reconnected();
+    opened = true;
   });
   source.addEventListener("error", () => {
     if (events !== source) return;
@@ -664,6 +763,7 @@ function start(): void {
   setUpTheme();
   setUpControls();
   setUpCamera();
+  setUpCharts();
   setUpHistory();
   registerServiceWorker();
   // Keeps the "… ago" texts current between updates.

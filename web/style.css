@@ -1206,7 +1206,8 @@ body {
 /* ---- History section (design D8): below the status sheet, so it starts below
    the fold in every status state. On a phone it continues the sheet's surface;
    on a laptop it is a card across the page width under the camera and panel. ---- */
-.hist {
+.hist,
+.charts {
   flex: none;
   background: var(--sheet);
   border-top: 1px solid var(--line);
@@ -1214,7 +1215,8 @@ body {
 }
 
 @media (min-width: 960px) {
-  .hist {
+  .hist,
+  .charts {
     margin: 0 24px 24px;
     border-top: none;
     border-radius: 20px;
@@ -1260,7 +1262,8 @@ body {
   transform: rotate(45deg);
 }
 
-.hist[open] .hist__chev {
+.hist[open] .hist__chev,
+.charts[open] .hist__chev {
   margin: 4px 4px 0 0;
   transform: rotate(-135deg);
 }
@@ -1403,6 +1406,66 @@ body {
 /* The end of the list: scrolling it into view loads the next page. */
 .hist__end {
   height: 1px;
+}
+
+/* ---- Charts section (design D6): History's structure and classes, between the
+   status sheet and History, so it starts below the fold too. ---- */
+.charts__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px var(--pad) 0;
+  border-top: 1px solid var(--line);
+}
+
+.charts__ranges {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  padding: 2px;
+  border-radius: 12px;
+  background: var(--neutral-tint);
+  box-shadow: inset 0 0 0 1px var(--neutral-ring);
+}
+
+.charts__range {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.charts__range[aria-pressed="true"] {
+  background: var(--btn);
+  box-shadow: var(--btn-shadow);
+  color: var(--text);
+}
+
+.charts__range:disabled {
+  color: var(--text-4);
+  cursor: default;
+}
+
+.charts__range:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: -2px;
+}
+
+.charts__body {
+  padding: 12px var(--pad) var(--pad);
+}
+
+.charts__body:empty {
+  display: none;
 }
 
 /* ---- Charts (design D7, D8): two SVG charts on one time axis, their legends, and the readout.
