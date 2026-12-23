@@ -352,6 +352,8 @@ export function tableRows(model: ChartModel): TableRow[] {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PLOT = { left: 32, right: 8, top: 12, bottom: 18 };
+/** Narrowest gap (px) that holds the word "offline"; a narrower one is only hatched. */
+const OFFLINE_LABEL_WIDTH = 34;
 const PANEL_HEIGHT: Record<PanelModel["id"], number> = { temperatures: 150, job: 130 };
 let instances = 0;
 
@@ -390,14 +392,19 @@ export interface ChartsHandle {
  * Draws both charts of `model` into `root` (emptied first): per chart its
  * title, plot, and legend toggles, then one readout. Touching, dragging, or
  * hovering a plot moves the cursor on both charts and updates the readout.
+ * A legend toggle that had the keyboard focus keeps it across the redraw.
  */
 export function renderCharts(root: HTMLElement, model: ChartModel, options: ChartsOptions): ChartsHandle {
   const id = `chart-${++instances}`;
-  const width = Math.max(240, Math.floor(root.clientWidth || 328));
+  const active = document.activeElement;
+  const focused = active instanceof HTMLElement && root.contains(active) ? active.dataset.series : undefined;
+  root.replaceChildren();
+  // First in, moved last below, to measure the width inside the root's padding (an empty root is not displayed).
+  const readout = html("div", "chart__readout", root);
+  const width = Math.max(240, readout.clientWidth || 328);
   const w = width - PLOT.left - PLOT.right;
   const x = (t: number) => PLOT.left + ((t - model.t0) / (model.t1 - model.t0)) * w;
   const cursors: SVGLineElement[] = [];
-  root.replaceChildren();
 
   for (const panel of model.panels) {
     const height = PANEL_HEIGHT[panel.id];
@@ -413,7 +420,8 @@ export function renderCharts(root: HTMLElement, model: ChartModel, options: Char
     const hatch = el("pattern", { id: `${id}-hatch`, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
     el("line", { x1: 0, y1: 0, x2: 0, y2: 6, class: "chart__hatch" }, hatch);
     const clip = el("clipPath", { id: `${id}-${panel.id}-clip` }, defs);
-    el("rect", { x: PLOT.left, y: PLOT.top, width: w, height: h }, clip);
+    // One pixel taller each way, so a line at the scale's end (speed 100 %) keeps its full stroke.
+    el("rect", { x: PLOT.left, y: PLOT.top - 1, width: w, height: h + 2 }, clip);
 
     for (const tick of panel.y.ticks) {
       el("line", { x1: PLOT.left, x2: PLOT.left + w, y1: y(tick.value), y2: y(tick.value), class: "chart__grid" }, svg);
@@ -434,7 +442,7 @@ export function renderCharts(root: HTMLElement, model: ChartModel, options: Char
       const gx = x(gap.from);
       const gw = x(gap.to) - gx;
       el("rect", { x: gx, y: PLOT.top, width: gw, height: h, fill: `url(#${id}-hatch)` }, svg);
-      if (gw >= 44) el("text", { x: gx + gw / 2, y: PLOT.top + 12, class: "chart__axis chart__offline", "text-anchor": "middle" }, svg).textContent = "offline";
+      if (gw >= OFFLINE_LABEL_WIDTH) el("text", { x: gx + gw / 2, y: PLOT.top + 12, class: "chart__axis chart__offline", "text-anchor": "middle" }, svg).textContent = "offline";
     }
     const lines = el("g", { "clip-path": `url(#${id}-${panel.id}-clip)` }, svg);
     for (const series of panel.series) {
@@ -457,11 +465,13 @@ export function renderCharts(root: HTMLElement, model: ChartModel, options: Char
       if (series.dashed) continue;
       const key = html("button", "chart__key", legend);
       key.type = "button";
+      key.dataset.series = series.key;
       key.setAttribute("aria-pressed", String(!series.hidden));
       const swatch = html("i", "chart__swatch", key);
       swatch.style.background = series.color;
       key.append(series.label);
       key.addEventListener("click", () => options.toggle(series.key));
+      if (series.key === focused) key.focus({ preventScroll: true });
     }
     if (panel.series.some((s) => s.dashed)) {
       const target = html("span", "chart__key chart__key--static", legend);
@@ -483,7 +493,7 @@ export function renderCharts(root: HTMLElement, model: ChartModel, options: Char
       if (event.pointerType === "mouse") handle.setCursor(null);
     });
   }
-  const readout = html("div", "chart__readout", root);
+  root.append(readout);
 
   const handle: ChartsHandle = {
     setCursor(t) {
