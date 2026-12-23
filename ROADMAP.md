@@ -17,11 +17,10 @@ gets the same per-state guards and confirmation as stop does today.
 
 ## Later
 
-### Temperature and progress charts
+### Prometheus `/metrics`
 
-Keep a few hours of status in memory and draw nozzle, bed, and chamber temperature
-sparklines on the dashboard. Optionally expose a `/metrics` endpoint for Prometheus and
-Grafana. **Protocol:** none needed.
+Expose the current temperatures, progress, speed, and fans on a `/metrics` endpoint, so
+Prometheus and Grafana can record and graph them. **Protocol:** none needed.
 
 ### Home Assistant
 

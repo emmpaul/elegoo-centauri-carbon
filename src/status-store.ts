@@ -81,6 +81,25 @@ const PRINT_STATES_ACTIVE: Record<number, PrintStateName> = {
 /** Machine states during which a job is running (the material change, 10, happens mid-job). */
 const ACTIVE_MACHINE_CODES = new Set([1, 10]);
 
+/** Names a machine state code ("unknown" for a code the reference does not list). */
+export function namedMachineState(code: number | null): NamedCode<MachineStateName> {
+  return { name: (code !== null && MACHINE_STATES[code]) || "unknown", code };
+}
+
+/**
+ * Names a print state code, read under the active table when a job is
+ * running (`active`) and under the idle one otherwise.
+ */
+export function namedPrintState(code: number | null, active: boolean): NamedCode<PrintStateName> {
+  const name = code === null ? undefined : (active ? PRINT_STATES_ACTIVE : PRINT_STATES_IDLE)[code];
+  return { name: name ?? "unknown", code };
+}
+
+/** Whether a job is running under this machine state code. */
+export function isActiveMachineState(code: number | null): boolean {
+  return code !== null && ACTIVE_MACHINE_CODES.has(code);
+}
+
 export interface Temperature {
   current: number | null;
   target: number | null;
@@ -102,6 +121,12 @@ export interface StatusSnapshot {
   /** Seconds. */
   remaining: number | null;
   temperatures: { nozzle: Temperature; bed: Temperature; chamber: Temperature };
+  /** Print speed percent (`PrintInfo.PrintSpeedPct`). */
+  speed: number | null;
+  /** Fan speeds in percent (`CurrentFanSpeed`): part (`ModelFan`), auxiliary, and chamber (`BoxFan`). */
+  fans: { part: number | null; aux: number | null; box: number | null };
+  /** Z height in mm, the third part of `CurrenCoord` (`"x,y,z"`); null when missing or malformed. */
+  z: number | null;
   light: "on" | "off" | "unknown";
   /**
    * Raw `ErrorStatusReason` of the current (or last) job from its Cmd 321
@@ -127,6 +152,9 @@ export function emptySnapshot(connection: ConnectionState = "connecting"): Statu
     elapsed: null,
     remaining: null,
     temperatures: { nozzle: { ...none }, bed: { ...none }, chamber: { ...none } },
+    speed: null,
+    fans: { part: null, aux: null, box: null },
+    z: null,
     light: "unknown",
     errorCode: null,
     updatedAt: null,
@@ -145,22 +173,22 @@ export function normalizeStatus(
   const machineCode = codes[0] ?? null;
   const active = codes.some((code) => ACTIVE_MACHINE_CODES.has(code));
   const info = isObject(status.PrintInfo) ? status.PrintInfo : {};
-  const printCode = num(info.Status);
-  const printName = printCode === null ? undefined : (active ? PRINT_STATES_ACTIVE : PRINT_STATES_IDLE)[printCode];
+  const printState = namedPrintState(num(info.Status), active);
   const currentTicks = num(info.CurrentTicks);
   const totalTicks = num(info.TotalTicks);
   const light = isObject(status.LightStatus) ? num(status.LightStatus.SecondLight) : null;
   const rawProgress = num(info.Progress);
+  const fans = isObject(status.CurrentFanSpeed) ? status.CurrentFanSpeed : {};
 
   return {
     connection,
     printerName,
-    machineState: { name: (machineCode !== null && MACHINE_STATES[machineCode]) || "unknown", code: machineCode },
-    printState: { name: printName ?? "unknown", code: printCode },
+    machineState: namedMachineState(machineCode),
+    printState,
     taskId: nonEmpty(info.TaskId),
     fileName: nonEmpty(info.Filename),
     // The printer resets Progress to 0 on completion; the web UI shows 100 then.
-    progress: printName === "completed" ? 100 : rawProgress,
+    progress: printState.name === "completed" ? 100 : rawProgress,
     layer: { current: num(info.CurrentLayer), total: num(info.TotalLayer) },
     elapsed: currentTicks === null ? null : Math.round(currentTicks),
     remaining: currentTicks === null || totalTicks === null ? null : Math.max(0, Math.round(totalTicks - currentTicks)),
@@ -169,6 +197,9 @@ export function normalizeStatus(
       bed: { current: temp(status.TempOfHotbed), target: temp(status.TempTargetHotbed) },
       chamber: { current: temp(status.TempOfBox), target: temp(status.TempTargetBox) },
     },
+    speed: num(info.PrintSpeedPct),
+    fans: { part: num(fans.ModelFan), aux: num(fans.AuxiliaryFan), box: num(fans.BoxFan) },
+    z: zHeight(status.CurrenCoord),
     light: light === 1 ? "on" : light === 0 ? "off" : "unknown",
     errorCode,
     updatedAt,
@@ -285,6 +316,15 @@ function num(value: unknown): number | null {
 
 function temp(value: unknown): number | null {
   return isNumber(value) ? Math.round(value * 10) / 10 : null;
+}
+
+/** Z from a `CurrenCoord` string `"x,y,z"`: null unless the third part is a finite number. */
+function zHeight(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const part = value.split(",")[2]?.trim();
+  if (part === undefined || part === "") return null;
+  const z = Number(part);
+  return Number.isFinite(z) ? z : null;
 }
 
 function nonEmpty(value: unknown): string | null {

@@ -3,12 +3,12 @@
 // It never talks to a printer or the service: it starts its own HTTP server on
 // 127.0.0.1 that serves the dashboard files plus mocked /api/status,
 // /api/events (held open), /api/command, /api/history, /api/history/thumbnail,
-// and /camera, chosen per browser context by a `vstate` cookie.
+// /api/history/trace, /api/readings, and /camera, chosen per browser context by a `vstate` cookie.
 //
 // Usage:
 //   node scripts/visual-check.ts [ids…] [--all-widths]
 //
-//   ids           a1–a8, b1–b2, c1–c5, d1–d2, e1–e4, f1–f2, g1, g2, h1–h2 (default: all)
+//   ids           a1–a8, b1–b2, c1–c5, d1–d2, e1–e4, f1–f2, g1, g2, h1–h2, i1–i5 (default: all)
 //   --all-widths  also shoot each screen id at the other width (360 ↔ 1280)
 //
 // Output in scratch/visual/ (git-ignored):
@@ -21,7 +21,10 @@
 //   report.json                     the same results, machine-readable
 // h1 and h2 open the History section (five fixed jobs, thumbnails from
 // test/fixtures/camera-frame-1.jpg) and scroll it to the top; they get no
-// device-clock overlay. Every other state gets an empty history.
+// device-clock overlay. i1 to i5 show the Charts section over fixed synthetic
+// Readings, scrolled to the top the same way: i1 a running job on "This job", i2 idle
+// on "3 h", i3 an offline gap, i4 the section collapsed, i5 a history row opened on a
+// partial Trace. Every other state gets an empty history and no Readings.
 // For each id it prints the share of pixels whose colour differs by more than 8
 // in any channel between the reference and the shot in the reference's theme.
 //
@@ -46,7 +49,7 @@ import type { AddressInfo } from "node:net";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { dashboardFiles } from "../src/dashboard-files.ts";
 import { SPLASHES, splashFile } from "./render-icons.ts";
-import type { HistoryJob } from "../src/history-store.ts";
+import type { HistoryJob, Reading } from "../src/history-store.ts";
 import type { StatusSnapshot } from "../src/status-store.ts";
 
 const ROOT = new URL("../", import.meta.url);
@@ -173,7 +176,9 @@ function toSnapshot(variant: string): StatusSnapshot {
 }
 
 type CommandMode = "ack" | "failed" | "timeout" | "hold";
-type Interaction = "slide-hold" | "slide-stop" | "pause" | "history";
+type Interaction = "slide-hold" | "slide-stop" | "pause" | "history" | "charts" | "charts-closed" | "trace";
+/** Interactions that scroll the page below the status sheet, away from the device clock. */
+const SCROLLED = new Set<Interaction | null>(["history", "charts", "charts-closed", "trace"]);
 
 interface VisualState {
   id: string;
@@ -189,6 +194,8 @@ interface VisualState {
   /** Token seeded in localStorage before the page loads. */
   storedToken: string | null;
   interaction: Interaction | null;
+  /** What /api/readings and /api/history/trace answer, oldest first. */
+  readings: Reading[];
 }
 
 /** One state per reference id (printer-states.dc.html: id, variant, theme, width). */
@@ -218,9 +225,92 @@ const SCREENS: Array<[id: string, variant: string, theme: Theme, width: 360 | 12
   ["f2", "paused", "light", 1280, "Laptop: paused, light"],
   ["h1", "idle", "dark", 360, "History open, dark"],
   ["h2", "idle", "light", 360, "History open, light"],
+  ["i1", "printing", "dark", 360, "Charts: job in progress, This job"],
+  ["i2", "idle", "light", 360, "Charts: idle, 3 h"],
+  ["i3", "printing", "dark", 360, "Charts: offline gap"],
+  ["i4", "idle", "dark", 360, "Charts collapsed"],
+  ["i5", "idle", "light", 360, "History row opened on a partial Trace"],
 ];
-/** Ids that open the History section with HISTORY_JOBS (design D10). */
-const HISTORY_IDS = new Set(["h1", "h2"]);
+/** What the ids below the status sheet do (design D10); h1, h2, and i5 list HISTORY_JOBS. */
+const SCROLLED_IDS: Record<string, Interaction> = { h1: "history", h2: "history", i1: "charts", i2: "charts", i3: "charts", i4: "charts-closed", i5: "trace" };
+
+const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
+/** The id of HISTORY_JOBS' nth job. */
+const jobId = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+
+/** A synthetic job for the Charts section: its bounds and what happens during it. */
+interface ReadingPlan {
+  taskId: string;
+  /** Heating starts; printing follows 5 minutes later. */
+  start: number;
+  /** The print's end; after it the heaters cool down and the printer is idle. */
+  end: number;
+  /** The last Reading. */
+  until: number;
+  /** Progress and layer at `end`. */
+  progress: number;
+  layers: number;
+  paused?: [from: number, to: number];
+  material?: [from: number, to: number];
+  /** No Readings between these. */
+  offline?: [from: number, to: number];
+}
+
+const within = (t: number, span: [number, number] | undefined) => span !== undefined && t >= span[0] && t < span[1];
+
+/** One Reading every 10 s of `plan`: a pure function of its times, so every run draws the same lines. */
+function planReadings(plan: ReadingPlan): Reading[] {
+  const { start, end, until } = plan;
+  const out: Reading[] = [];
+  for (let t = start; t <= until; t += 10_000) {
+    if (within(t, plan.offline)) continue;
+    const heated = Math.min(1, (t - start) / (5 * MIN));
+    const cooling = t > end ? Math.exp(-(t - end) / (16 * MIN)) : 1;
+    const wobble = Math.sin(t / 47_000) * (heated === 1 && t <= end ? 0.8 : 0);
+    const running = t <= end;
+    const paused = within(t, plan.paused);
+    const material = within(t, plan.material);
+    const done = running ? Math.max(0, (t - start - 5 * MIN) / (end - start - 5 * MIN)) : 0;
+    const layer = Math.floor(done * plan.layers);
+    const moving = running && heated === 1 && !paused && !material;
+    out.push({
+      t,
+      taskId: t <= end + 15 * MIN ? plan.taskId : null,
+      nozzle: 25 + 185 * Math.min(1, heated * 1.25) * cooling + wobble,
+      nozzleTarget: running ? 210 : 0,
+      bed: 24 + 36 * heated * cooling + wobble / 4,
+      bedTarget: running ? 60 : 0,
+      chamber: 23.5 + 9 * (1 - Math.exp(-(Math.min(t, end) - start) / (25 * MIN))) * cooling,
+      progress: Math.floor(done * plan.progress),
+      layer,
+      speed: running && done > 0.35 && done < 0.55 ? 130 : 100,
+      fanPart: moving && layer >= 3 ? 100 : 0,
+      fanAux: moving && layer >= 3 ? 40 : 0,
+      fanBox: running && heated === 1 ? 30 : 0,
+      z: Math.round(layer * 20) / 100,
+      machineState: material ? { name: "loading-material", code: 10 } : running ? { name: "printing", code: 1 } : { name: "idle", code: 0 },
+      printState: !running ? { name: "idle", code: 0 } : paused ? { name: "paused", code: 6 } : heated < 1 ? { name: "preparing", code: 16 } : { name: "printing", code: 13 },
+      light: t < start + 20 * MIN || t > end - 12 * MIN ? "on" : "off",
+    });
+  }
+  return out;
+}
+
+/** i1 and i3: the running job of the "printing" preset (42 %, layer 210), with a pause and a material change or a gap. */
+const RUNNING: ReadingPlan = { taskId: jobId(9), start: N - 65 * MIN, end: N, until: N, progress: 42, layers: 210 };
+/** An afternoon that ended idle: a job, its cool-down, then nothing. */
+const IDLE_READINGS = planReadings({ taskId: jobId(8), start: N - 165 * MIN, end: N - 80 * MIN, until: N, progress: 100, layers: 180 });
+const READINGS: Record<string, Reading[]> = {
+  h1: IDLE_READINGS,
+  h2: IDLE_READINGS,
+  i1: planReadings({ ...RUNNING, paused: [N - 38 * MIN, N - 31 * MIN], material: [N - 15 * MIN, N - 11 * MIN] }),
+  i2: IDLE_READINGS,
+  i3: planReadings({ ...RUNNING, offline: [N - 34 * MIN, N - 22 * MIN] }),
+  i4: IDLE_READINGS,
+  // HISTORY_JOBS' first job, interrupted for 10 minutes.
+  i5: planReadings({ taskId: jobId(1), start: N - 75 * MIN, end: N - 2 * MIN, until: N, progress: 100, layers: 180, offline: [N - 45 * MIN, N - 35 * MIN] }),
+};
 
 function stateOf([id, variant, theme, width, label]: (typeof SCREENS)[number]): VisualState {
   const p = PRESETS[variant] ?? {};
@@ -231,29 +321,28 @@ function stateOf([id, variant, theme, width, label]: (typeof SCREENS)[number]): 
     interaction = p.cmd.action === "stop" ? "slide-stop" : "pause";
   }
   if (p.slide !== undefined) interaction = "slide-hold";
-  if (HISTORY_IDS.has(id)) interaction = "history";
+  interaction = SCROLLED_IDS[id] ?? interaction;
   return {
     id, label, variant, theme, width, command, interaction,
     camera: p.cam === false ? "down" : "frame",
     unauthorized: p.token === true,
     storedToken: p.err === true ? (p.val ?? null) : null,
+    readings: READINGS[id] ?? [],
   };
 }
 
 const STATES = new Map(SCREENS.map((row) => [row[0], stateOf(row)]));
 
-const MIN = 60_000;
-const DAY = 24 * 60 * MIN;
 /** One job of the history API; the thumbnail path names the job when it has one. */
 function job(n: number, startedAt: number, endedAt: number, layers: [number, number], outcome: HistoryJob["outcome"], taskStatus: number, errorCode: number | null, thumbnail = true): HistoryJob {
-  const id = `00000000-0000-4000-8000-00000000000${n}`;
+  const id = jobId(n);
   return {
     id, fileName: `test-print-${n}.gcode`, startedAt, endedAt, durationSeconds: Math.round((endedAt - startedAt) / 1000),
     layers: { printed: layers[0], total: layers[1] }, outcome, taskStatus, errorCode,
     thumbnail: thumbnail ? `/api/history/thumbnail?id=${id}` : null,
   };
 }
-/** h1/h2's list (design D10): completed today, stopped, failed 45, completed on an earlier day, one without a thumbnail. */
+/** The list of h1, h2, and i5 (design D10): completed today, stopped, failed 45, completed on an earlier day, one without a thumbnail. */
 const HISTORY_JOBS: HistoryJob[] = [
   job(1, N - 75 * MIN, N - 2 * MIN, [180, 180], "completed", 1, null),
   job(2, N - 280 * MIN, N - 258 * MIN, [41, 310], "stopped", 3, null),
@@ -304,13 +393,22 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return void json(res, 401, { error: { code: "unauthorized", message: "missing or wrong access token" } });
   }
   const snapshot = toSnapshot(state.variant);
+  // A running job with Readings carries its id, so "This job" can load its Trace.
+  if (state.variant === "printing") snapshot.taskId = state.readings.at(-1)?.taskId ?? null;
   if (path === "/api/status") return void json(res, 200, snapshot);
   if (path === "/api/events") {
     res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", Connection: "keep-alive" });
     res.write(`event: status\ndata: ${JSON.stringify(snapshot)}\n\n`);
     return hold(res);
   }
-  if (path === "/api/history") return void json(res, 200, { jobs: state.interaction === "history" ? HISTORY_JOBS : [], next: null });
+  if (path === "/api/history") return void json(res, 200, { jobs: state.interaction === "history" || state.interaction === "trace" ? HISTORY_JOBS : [], next: null });
+  if (path === "/api/readings") return void json(res, 200, { readings: state.readings });
+  if (path === "/api/history/trace") {
+    const id = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("id");
+    const readings = state.readings.filter((reading) => reading.taskId === id);
+    if (readings.length === 0) return void json(res, 404, { error: { code: "not-found", message: "no trace" } });
+    return void json(res, 200, { taskId: id, partial: readings.some((reading, i) => i > 0 && reading.t - readings[i - 1]!.t > 30_000), readings });
+  }
   if (path === "/api/history/thumbnail") {
     res.writeHead(200, { "Content-Type": "image/jpeg", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
     return void res.end(await readFile(THUMBNAIL));
@@ -379,6 +477,24 @@ function freezeAnimations(time: number): void {
   }
 }
 
+/** Scrolls a section to the top, with the mouse parked off the charts so no cursor shows. */
+async function scrollTo(page: Page, selector: string): Promise<null> {
+  await page.mouse.move(0, 0);
+  await page.locator(selector).evaluate((el: any) => el.scrollIntoView({ block: "start" }));
+  return null;
+}
+
+/** What each interaction needs on the page, for its note. */
+const NEEDS: Record<Interaction, string> = {
+  "slide-hold": "slider (role=slider)",
+  "slide-stop": "slider (role=slider)",
+  pause: 'button "Pause"',
+  history: 'summary "History" and its rows',
+  charts: "the Charts section's two charts",
+  "charts-closed": "the Charts section's two charts",
+  trace: "a history row and its two charts",
+};
+
 /** Runs the state's interaction by role; returns a note when the control is not there. */
 async function interact(page: Page, state: VisualState, width: 360 | 1280): Promise<string | null> {
   if (state.interaction === null) return null;
@@ -387,13 +503,26 @@ async function interact(page: Page, state: VisualState, width: 360 | 1280): Prom
       await page.getByRole("button", { name: "Pause", exact: true }).click({ timeout: STEP_MS });
       return null;
     }
-    if (state.interaction === "history") {
+    if (state.interaction === "charts" || state.interaction === "charts-closed") {
+      const charts = page.locator(".charts");
+      await charts.locator(".chart__svg").nth(1).waitFor({ state: "visible", timeout: STEP_MS });
+      if (state.interaction === "charts-closed") await charts.locator("summary").click({ timeout: STEP_MS });
+      return await scrollTo(page, ".charts");
+    }
+    if (state.interaction === "history" || state.interaction === "trace") {
       await page.locator("summary", { hasText: "History" }).click({ timeout: STEP_MS });
       const rows = page.locator(".hist__row");
       await rows.nth(HISTORY_JOBS.length - 1).waitFor({ state: "visible", timeout: STEP_MS });
-      await page.locator(".hist").evaluate((el: any) => el.scrollIntoView({ block: "start" }));
-      // The thumbnails load lazily: wait until every one in the list has decoded.
-      await page.waitForFunction(() => [...(globalThis as any).document.querySelectorAll(".hist__row img")].every((img: any) => img.complete && img.naturalWidth > 0), null, { timeout: STEP_MS });
+      if (state.interaction === "trace") {
+        await rows.first().click({ timeout: STEP_MS });
+        await page.locator(".hist__trace .chart__svg").nth(1).waitFor({ state: "visible", timeout: STEP_MS });
+      }
+      await scrollTo(page, ".hist");
+      // The thumbnails load lazily: wait until every one in view has decoded.
+      await page.waitForFunction(() => {
+        const g = globalThis as any;
+        return [...g.document.querySelectorAll(".hist__row img")].every((img: any) => img.getBoundingClientRect().top >= g.innerHeight || (img.complete && img.naturalWidth > 0));
+      }, null, { timeout: STEP_MS });
       return null;
     }
     const slider = page.getByRole("slider").first();
@@ -419,8 +548,7 @@ async function interact(page: Page, state: VisualState, width: 360 | 1280): Prom
     if (state.interaction === "slide-stop") await page.mouse.up();
     return null;
   } catch (error) {
-    const what = state.interaction === "pause" ? 'button "Pause"' : state.interaction === "history" ? 'summary "History" and its rows' : "slider (role=slider)";
-    return `interaction unreachable: ${what}: ${String((error as Error).message).split("\n")[0]}`;
+    return `interaction unreachable: ${NEEDS[state.interaction]}: ${String((error as Error).message).split("\n")[0]}`;
   }
 }
 
@@ -451,7 +579,7 @@ async function shoot(browser: Browser, base: string, state: VisualState, theme: 
     const note = [interaction, overflow > 0 ? `horizontal scroll at ${width} px (${theme}): ${overflow} px` : null].filter((n) => n !== null).join("; ") || null;
     await page.evaluate(freezeAnimations, ANIMATION_TIME_MS[state.id] ?? 275);
     await page.addStyleTag({ content: `html{position:relative;top:${REFERENCE_FRAME_Y}px}` });
-    if (width === 360 && state.interaction !== "history") await page.evaluate(overlayClock, { onToken: state.unauthorized, theme });
+    if (width === 360 && !SCROLLED.has(state.interaction)) await page.evaluate(overlayClock, { onToken: state.unauthorized, theme });
     await page.screenshot({ path: new URL(file, OUT).pathname, caret: "hide" });
     return note;
   } finally {

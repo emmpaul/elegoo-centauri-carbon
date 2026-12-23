@@ -314,6 +314,51 @@ describe("startService history", () => {
   }
 });
 
+describe("startService readings", () => {
+  const taskId = "c735768d-8d67-4ae2-8d07-05c0c05c4aa2";
+  let printer: FakePrinter;
+  let service: Service | undefined;
+
+  beforeEach(async () => {
+    printer = await FakePrinter.start();
+    // Only the recorder's interval timers are mocked; sockets keep their real timeouts.
+    mock.timers.enable({ apis: ["setInterval"] });
+    service = await startService({
+      printerUrl: printer.url,
+      cameraUrl: "http://127.0.0.1:9/video",
+      listen: { host: "127.0.0.1", port: 0 },
+      token: null,
+      logger: silentLogger(),
+    });
+  });
+
+  afterEach(async () => {
+    mock.timers.reset();
+    await service?.close();
+    service = undefined;
+    await printer.close();
+  });
+
+  it("stores Readings carrying the fixture job's TaskId after 10 s (print-complete.json)", async () => {
+    await printer.waitForClient();
+    // print-complete.json is printing its job up to seq 9.
+    printer.replay(loadFixture("print-complete.json"), (frame) => frame.seq <= 9);
+    const deadline = Date.now() + 3000;
+    while (service!.store.snapshot.taskId !== taskId || service!.store.snapshot.connection !== "online") {
+      if (Date.now() > deadline) assert.fail("timed out waiting for the printing status");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(service!.history.readingsSince(0, Date.now()), []);
+
+    mock.timers.tick(10_000);
+    const readings = service!.history.readingsSince(0, Date.now());
+    assert.equal(readings.length, 1);
+    assert.equal(readings[0]!.taskId, taskId);
+    assert.equal(readings[0]!.machineState.name, "printing");
+    assert.deepEqual(service!.history.trace(taskId)?.readings, readings);
+  });
+});
+
 describe("startService close", () => {
   it("ends a sync waiting on Cmd 321 without a warning", async () => {
     const frame = loadFixture("print-complete.json").frames.find((f) => f.seq === 28);

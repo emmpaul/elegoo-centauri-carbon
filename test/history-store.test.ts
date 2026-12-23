@@ -11,7 +11,7 @@ import {
   jobFromDetail,
   parseHistoryCursor,
 } from "../src/history-store.ts";
-import type { JobRecord } from "../src/history-store.ts";
+import type { JobRecord, Reading } from "../src/history-store.ts";
 import { loadFixture } from "./support/fake-printer.ts";
 
 /** The 26 `HistoryDetailList` entries of `print-complete.json#28`. */
@@ -40,6 +40,33 @@ function syntheticEntry(overrides: Record<string, unknown>): Record<string, unkn
   };
 }
 
+/** A Reading of a job printing layer 12, at `t` ms. */
+function reading(t: number, overrides: Partial<Reading> = {}): Reading {
+  return {
+    t,
+    taskId: "synthetic-1",
+    nozzle: 220.5,
+    nozzleTarget: 220,
+    bed: 59.8,
+    bedTarget: 60,
+    chamber: 31.2,
+    progress: 42,
+    layer: 12,
+    speed: 100,
+    fanPart: 100,
+    fanAux: 40,
+    fanBox: 30,
+    z: 2.4,
+    machineState: { name: "printing", code: 1 },
+    printState: { name: "printing", code: 13 },
+    light: "on",
+    ...overrides,
+  };
+}
+
+const T0 = 1_794_600_000_000;
+const HOUR = 60 * 60 * 1000;
+
 const dir = mkdtempSync(join(tmpdir(), "ecc-history-"));
 after(() => {
   chmodSync(dir, 0o700);
@@ -61,25 +88,55 @@ function versionOf(path: string): number {
 }
 
 describe("HistoryStore.open", () => {
-  it("knows schema version 1", () => {
-    assert.equal(SCHEMA_VERSION, 1);
+  it("knows schema version 2", () => {
+    assert.equal(SCHEMA_VERSION, 2);
   });
 
-  it("reports version 1 for a :memory: archive", () => {
+  it("reports version 2 for a :memory: archive", () => {
     const store = HistoryStore.open(":memory:");
-    assert.equal(store.schemaVersion(), 1);
+    assert.equal(store.schemaVersion(), 2);
     store.close();
   });
 
-  it("creates a new file at version 1", () => {
+  it("creates a new file at version 2", () => {
     const path = tempFile();
     const store = HistoryStore.open(path);
-    assert.equal(store.schemaVersion(), 1);
+    assert.equal(store.schemaVersion(), 2);
     store.close();
-    assert.equal(versionOf(path), 1);
+    assert.equal(versionOf(path), 2);
   });
 
-  it("reopens a version 1 file unchanged", () => {
+  it("upgrades a version 1 file holding jobs and a thumbnail to version 2", () => {
+    const path = tempFile();
+    const store = HistoryStore.open(path);
+    store.upsert(records([
+      syntheticEntry({ TaskId: "old-1", BeginTime: 1794500000 }),
+      syntheticEntry({ TaskId: "old-2", BeginTime: 1794600000 }),
+    ]));
+    store.putThumbnail("old-2", "image/png", new Uint8Array([1, 2, 3]));
+    const listed = store.list(null, 20);
+    const thumbnail = store.thumbnail("old-2");
+    store.close();
+
+    // Back to the version 1 schema: step 2 only adds the readings table and its index.
+    const db = new DatabaseSync(path);
+    db.exec("DROP TABLE readings; PRAGMA user_version = 1");
+    db.close();
+    assert.equal(versionOf(path), 1);
+
+    const upgraded = HistoryStore.open(path);
+    assert.equal(upgraded.schemaVersion(), 2);
+    assert.deepEqual(upgraded.list(null, 20), listed);
+    assert.deepEqual(upgraded.thumbnail("old-2"), thumbnail);
+    upgraded.close();
+    assert.equal(versionOf(path), 2);
+    const check = new DatabaseSync(path, { readOnly: true });
+    const names = check.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'readings%' ORDER BY name").all();
+    check.close();
+    assert.deepEqual(names.map((row) => row.name), ["readings", "readings_task"]);
+  });
+
+  it("reopens a version 2 file unchanged", () => {
     const path = tempFile();
     HistoryStore.open(path).close();
     const before = new DatabaseSync(path, { readOnly: true });
@@ -87,7 +144,7 @@ describe("HistoryStore.open", () => {
     before.close();
 
     HistoryStore.open(path).close();
-    assert.equal(versionOf(path), 1);
+    assert.equal(versionOf(path), 2);
     const again = new DatabaseSync(path, { readOnly: true });
     assert.deepEqual(again.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name").all(), schema);
     again.close();
@@ -96,19 +153,19 @@ describe("HistoryStore.open", () => {
   it("refuses a file with a newer version and leaves it at that version", () => {
     const path = tempFile();
     const db = new DatabaseSync(path);
-    db.exec("PRAGMA user_version = 2");
+    db.exec("PRAGMA user_version = 3");
     db.close();
 
     assert.throws(
       () => HistoryStore.open(path),
       (error: Error) => {
+        assert.match(error.message, /version 3/);
         assert.match(error.message, /version 2/);
-        assert.match(error.message, /version 1/);
         assert.ok(error.message.includes(path), error.message);
         return true;
       },
     );
-    assert.equal(versionOf(path), 2);
+    assert.equal(versionOf(path), 3);
   });
 
   it(
@@ -407,6 +464,122 @@ describe("HistoryStore thumbnails", () => {
     store.putThumbnail("synthetic-1", "image/png", png(3, 9));
     store.upsert(records([syntheticEntry({ TaskStatus: 1 })]));
     assert.equal(store.thumbnail("synthetic-1")?.bytes.byteLength, 3);
+    store.close();
+  });
+});
+
+describe("HistoryStore readings", () => {
+  it("returns Readings oldest first, round-tripping every field", () => {
+    const store = HistoryStore.open(":memory:");
+    const idle = reading(T0 + 20_000, {
+      taskId: null,
+      nozzle: null,
+      nozzleTarget: null,
+      bed: 25,
+      bedTarget: 0,
+      chamber: null,
+      progress: null,
+      layer: null,
+      speed: null,
+      fanPart: null,
+      fanAux: 0,
+      fanBox: null,
+      z: null,
+      machineState: { name: "idle", code: 0 },
+      printState: { name: "completed", code: 9 },
+      light: "off",
+    });
+    const unknown = reading(T0 + 10_000, {
+      machineState: { name: "unknown", code: null },
+      printState: { name: "unknown", code: null },
+      light: "unknown",
+    });
+    const printing = reading(T0);
+    for (const item of [idle, printing, unknown]) assert.equal(store.addReading(item), true);
+    assert.deepEqual(store.readingsSince(T0, T0 + HOUR), [printing, unknown, idle]);
+    assert.deepEqual(store.readingsSince(T0 + 10_000, T0 + HOUR), [unknown, idle]);
+    store.close();
+  });
+
+  it("clamps since to the last 24 hours", () => {
+    const store = HistoryStore.open(":memory:");
+    const now = T0 + 30 * HOUR;
+    for (const hours of [0, 5, 6, 29]) store.addReading(reading(T0 + hours * HOUR, { taskId: null }));
+    assert.deepEqual(store.readingsSince(0, now).map((item) => item.t), [T0 + 6 * HOUR, T0 + 29 * HOUR]);
+    assert.deepEqual(store.readingsSince(now - HOUR, now).map((item) => item.t), [T0 + 29 * HOUR]);
+    store.close();
+  });
+
+  it("marks a Trace with a 40 s gap partial and one with 10 s steps complete", () => {
+    const store = HistoryStore.open(":memory:");
+    for (let i = 0; i < 6; i++) store.addReading(reading(T0 + i * 10_000, { taskId: "steady" }));
+    for (const offset of [0, 10_000, 50_000, 60_000]) {
+      store.addReading(reading(T0 + HOUR + offset, { taskId: "gapped" }));
+    }
+    store.addReading(reading(T0 + 2 * HOUR, { taskId: null }));
+
+    const steady = store.trace("steady");
+    assert.equal(steady?.taskId, "steady");
+    assert.equal(steady?.partial, false);
+    assert.deepEqual(steady?.readings.map((item) => item.t), [0, 1, 2, 3, 4, 5].map((i) => T0 + i * 10_000));
+
+    const gapped = store.trace("gapped");
+    assert.equal(gapped?.partial, true);
+    assert.equal(gapped?.readings.length, 4);
+    assert.equal(store.trace("unknown"), null);
+    store.close();
+  });
+
+  it("ignores a duplicate time without throwing", () => {
+    const store = HistoryStore.open(":memory:");
+    assert.equal(store.addReading(reading(T0)), true);
+    assert.equal(store.addReading(reading(T0, { nozzle: 100 })), false);
+    assert.deepEqual(store.readingsSince(T0, T0 + HOUR), [reading(T0)]);
+    store.close();
+  });
+});
+
+describe("HistoryStore.pruneReadings", () => {
+  it("deletes untraced Readings older than 24 hours and keeps traced ones", () => {
+    const store = HistoryStore.open(":memory:");
+    const now = T0 + 30 * HOUR;
+    for (let hours = 0; hours <= 30; hours++) store.addReading(reading(T0 + hours * HOUR, { taskId: null }));
+    store.addReading(reading(T0 + 30 * 60_000, { taskId: "old-job" }));
+
+    assert.equal(store.pruneReadings(now, null), 6);
+    assert.deepEqual(
+      store.readingsSince(0, now).map((item) => item.t),
+      Array.from({ length: 25 }, (_, i) => T0 + (6 + i) * HOUR),
+    );
+    assert.equal(store.trace("old-job")?.readings.length, 1);
+    store.close();
+  });
+
+  it("deletes the oldest Traces whole under the cap, never the current one, and keeps the jobs", () => {
+    const store = HistoryStore.open(":memory:", { readingsMaxRows: 10 });
+    const ids = ["job-1", "job-2", "job-3", "job-4"];
+    store.upsert(records(ids.map((id, i) => syntheticEntry({ TaskId: id, BeginTime: 1794600000 + i * 3600 }))));
+    // job-1 runs first but is still the current job; each Trace holds 4 Readings.
+    ids.forEach((id, i) => {
+      for (let n = 0; n < 4; n++) store.addReading(reading(T0 + i * HOUR + n * 10_000, { taskId: id }));
+    });
+    store.addReading(reading(T0 + 5 * HOUR, { taskId: null }));
+
+    // 17 rows: job-2 goes (13), then job-3 (9); job-1 is current, so it stays.
+    assert.equal(store.pruneReadings(T0 + 6 * HOUR, "job-1"), 8);
+    assert.equal(store.trace("job-1")?.readings.length, 4);
+    assert.equal(store.trace("job-2"), null);
+    assert.equal(store.trace("job-3"), null);
+    assert.equal(store.trace("job-4")?.readings.length, 4);
+    assert.equal(store.readingsSince(0, T0 + 6 * HOUR).length, 9);
+    assert.deepEqual(store.list(null, 20).jobs.map((job) => job.id), ["job-4", "job-3", "job-2", "job-1"]);
+
+    // Without a current job, the oldest Trace goes next.
+    store.addReading(reading(T0 + 5 * HOUR + 10_000, { taskId: null }));
+    store.addReading(reading(T0 + 5 * HOUR + 20_000, { taskId: null }));
+    assert.equal(store.pruneReadings(T0 + 6 * HOUR, null), 4);
+    assert.equal(store.trace("job-1"), null);
+    assert.equal(store.trace("job-4")?.readings.length, 4);
     store.close();
   });
 });

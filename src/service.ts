@@ -1,6 +1,7 @@
 // Wires the service together (design D4): one printer session, the status
 // store, the event detector, print control, the camera proxy, the history
-// archive and its sync, Notification Photos, and the HTTP API with the dashboard.
+// archive and its sync, the Readings recorder, Notification Photos, and the
+// HTTP API with the dashboard.
 import { once } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -10,11 +11,12 @@ import { dashboardFiles } from "./dashboard-files.ts";
 import { EventDetector, isJobActive, type PrintEvent } from "./event-detector.ts";
 import { HistoryStore } from "./history-store.ts";
 import { HistorySync } from "./history-sync.ts";
-import { createApiServer, type HistorySource } from "./http-server.ts";
+import { createApiServer, type HistorySource, type ReadingsSource } from "./http-server.ts";
 import { PHOTO_EVENTS, PhotoTaker } from "./notification-photo.ts";
 import type { Notifier } from "./notifier.ts";
 import { PrintControl } from "./print-control.ts";
 import { PrinterSession } from "./printer-session.ts";
+import { ReadingRecorder } from "./reading-recorder.ts";
 import { Cmd, type Logger } from "./sdcp-client.ts";
 import { StatusStore, taskErrorCode } from "./status-store.ts";
 
@@ -45,6 +47,8 @@ export interface Service {
   detector: EventDetector;
   /** The print history archive. */
   history: HistoryStore;
+  /** Records a Reading into the archive every 10 s while online. */
+  recorder: ReadingRecorder;
   server: Server;
   /** The address the API listens on. */
   address: AddressInfo;
@@ -121,12 +125,21 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     on: (event, listener) => historySync.on(event, listener),
     off: (event, listener) => historySync.off(event, listener),
   };
+  // Created here so the event stream can follow it; its timers start only once listening.
+  const recorder = new ReadingRecorder({ store: history, logger });
+  const readingsSource: ReadingsSource = {
+    readingsSince: (since, now) => history.readingsSince(since, now),
+    trace: (taskId) => history.trace(taskId),
+    on: (_event, listener) => recorder.on("reading", listener),
+    off: (_event, listener) => recorder.off("reading", listener),
+  };
   const server = createApiServer({
     store,
     control,
     token: options.token,
     camera,
     history: historySource,
+    readings: readingsSource,
     dashboard: dashboardFiles(),
     logger,
   });
@@ -141,6 +154,8 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     history.close();
     throw error;
   }
+  // Started only once listening, so a failed start leaves no timer behind.
+  recorder.attach(store);
   session.start();
 
   return {
@@ -148,10 +163,12 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     store,
     detector,
     history,
+    recorder,
     server,
     address: server.address() as AddressInfo,
     async close() {
       detector.close();
+      recorder.close();
       // Closing the camera ends a running Photo; its light restore must go out before the session stops.
       const photosClosed = photos?.close();
       camera.close();

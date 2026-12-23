@@ -118,6 +118,24 @@
         </div>
       </section>
 
+      <details class="charts" data-field="charts" open>
+        <summary class="hist__head"><span class="hist__title">Charts</span><span class="hist__chev" aria-hidden="true"></span></summary>
+        <div class="charts__bar">
+          <div class="charts__ranges" role="group" aria-label="Time range">
+            <button type="button" class="charts__range" data-range="job" aria-pressed="false" disabled>This job</button>
+            <button type="button" class="charts__range" data-range="1h" aria-pressed="false">1 h</button>
+            <button type="button" class="charts__range" data-range="3h" aria-pressed="true">3 h</button>
+            <button type="button" class="charts__range" data-range="24h" aria-pressed="false">24 h</button>
+          </div>
+          <button type="button" class="charts__toggle" data-field="chartsTable" aria-label="Table view" title="Table view" aria-pressed="false"><span aria-hidden="true"></span></button>
+        </div>
+        <div class="charts__body" data-field="chartsBody"></div>
+        <div class="hist__status" data-field="chartsStatus" role="status" hidden>
+          <span class="hist__message" data-field="chartsMessage"></span>
+          <button type="button" class="hist__retry" data-field="chartsRetry" hidden>Retry</button>
+        </div>
+      </details>
+
       <details class="hist" data-field="history">
         <summary class="hist__head"><span class="hist__title">History</span><span class="hist__chev" aria-hidden="true"></span></summary>
         <ol class="hist__list" data-field="historyList" aria-label="Past prints"></ol>

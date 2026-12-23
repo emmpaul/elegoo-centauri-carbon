@@ -2,6 +2,8 @@
 // built-in `node:sqlite`, owned by this module alone, so the sync, the API,
 // and later features read jobs through it.
 import { DatabaseSync } from "node:sqlite";
+import { isActiveMachineState, namedMachineState, namedPrintState } from "./status-store.ts";
+import type { MachineStateName, NamedCode, PrintStateName } from "./status-store.ts";
 
 /**
  * Schema steps in order: `MIGRATIONS[n]` takes a file from version n to n+1.
@@ -29,6 +31,18 @@ const MIGRATIONS: readonly string[] = [
      bytes BLOB NOT NULL,
      size INTEGER NOT NULL
    );`,
+  // Readings (design D3 of add-temperature-progress-charts): one row every 10 s,
+  // `task_id` naming the Trace it belongs to. No foreign key to `jobs`: a Trace
+  // starts before its job row exists, and a job may never be synced.
+  `CREATE TABLE readings (
+     t INTEGER PRIMARY KEY,
+     task_id TEXT,
+     nozzle REAL, nozzle_target REAL, bed REAL, bed_target REAL, chamber REAL,
+     progress INTEGER, layer INTEGER, speed INTEGER,
+     fan_part INTEGER, fan_aux INTEGER, fan_box INTEGER,
+     z REAL, machine_state INTEGER, print_state INTEGER, light INTEGER
+   );
+   CREATE INDEX readings_task ON readings (task_id, t) WHERE task_id IS NOT NULL;`,
 ];
 
 /** The schema version this code writes and reads. */
@@ -46,6 +60,8 @@ const THUMBNAIL_DROPPED = 1_000_000;
 export interface HistoryStoreOptions {
   /** Cap on the total size of the stored thumbnails; the oldest jobs' go first. */
   thumbnailTotalBytes?: number;
+  /** Cap on the number of stored Readings; whole Traces go, the oldest first. */
+  readingsMaxRows?: number;
 }
 
 /** A stored thumbnail. */
@@ -58,6 +74,48 @@ export interface Thumbnail {
 export interface ThumbnailRequest {
   taskId: string;
   url: string;
+}
+
+/** The longest span `readingsSince` reaches back from now (spec: Readings API). */
+export const READINGS_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** Readings outside any Trace older than this are pruned (design D4). */
+export const UNTRACED_READINGS_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Default cap on the stored Readings; over it, the oldest Traces go first (design D4). */
+export const READINGS_MAX_ROWS = 2_000_000;
+
+/** Two consecutive Readings of a Trace further apart than this make it partial (design D2). */
+export const TRACE_GAP_MS = 30_000;
+
+/** One recorded sample of the snapshot (design D5); a value the printer has not reported is null. */
+export interface Reading {
+  /** Milliseconds since the epoch. */
+  t: number;
+  /** The job whose Trace holds this Reading, or null. */
+  taskId: string | null;
+  nozzle: number | null;
+  nozzleTarget: number | null;
+  bed: number | null;
+  bedTarget: number | null;
+  chamber: number | null;
+  progress: number | null;
+  layer: number | null;
+  speed: number | null;
+  fanPart: number | null;
+  fanAux: number | null;
+  fanBox: number | null;
+  z: number | null;
+  machineState: NamedCode<MachineStateName>;
+  printState: NamedCode<PrintStateName>;
+  light: "on" | "off" | "unknown";
+}
+
+/** A job's Readings, oldest first, and whether some are missing (spec: Partial Traces). */
+export interface Trace {
+  taskId: string;
+  partial: boolean;
+  readings: Reading[];
 }
 
 /** `TaskStatus` of a job the printer still runs. */
@@ -198,10 +256,12 @@ export function jobOutcome(taskStatus: number, errorCode: number): JobOutcome {
 export class HistoryStore {
   readonly #db: DatabaseSync;
   readonly #thumbnailTotalBytes: number;
+  readonly #readingsMaxRows: number;
 
-  private constructor(db: DatabaseSync, thumbnailTotalBytes: number) {
+  private constructor(db: DatabaseSync, thumbnailTotalBytes: number, readingsMaxRows: number) {
     this.#db = db;
     this.#thumbnailTotalBytes = thumbnailTotalBytes;
+    this.#readingsMaxRows = readingsMaxRows;
   }
 
   /**
@@ -227,7 +287,11 @@ export class HistoryStore {
       // A read-only file or directory fails here, at start-up, and not on the first write.
       db.exec("BEGIN IMMEDIATE; COMMIT");
       migrate(db, version);
-      return new HistoryStore(db, options.thumbnailTotalBytes ?? THUMBNAIL_TOTAL_BYTES);
+      return new HistoryStore(
+        db,
+        options.thumbnailTotalBytes ?? THUMBNAIL_TOTAL_BYTES,
+        options.readingsMaxRows ?? READINGS_MAX_ROWS,
+      );
     } catch (error) {
       db?.close();
       if (error instanceof NewerSchemaError) throw error;
@@ -366,6 +430,94 @@ export class HistoryStore {
     this.#db.prepare("UPDATE jobs SET thumbnail_attempts = thumbnail_attempts + 1 WHERE task_id = ?").run(taskId);
   }
 
+  /**
+   * Stores one Reading and returns whether it was written: a Reading whose
+   * time is already stored (a clock stepped backwards) is ignored.
+   */
+  addReading(reading: Reading): boolean {
+    const result = this.#db
+      .prepare(
+        `INSERT OR IGNORE INTO readings (t, task_id, nozzle, nozzle_target, bed, bed_target, chamber,
+                                         progress, layer, speed, fan_part, fan_aux, fan_box,
+                                         z, machine_state, print_state, light)
+         VALUES (:t, :taskId, :nozzle, :nozzleTarget, :bed, :bedTarget, :chamber,
+                 :progress, :layer, :speed, :fanPart, :fanAux, :fanBox,
+                 :z, :machineState, :printState, :light)`,
+      )
+      .run({
+        t: reading.t,
+        taskId: reading.taskId,
+        nozzle: reading.nozzle,
+        nozzleTarget: reading.nozzleTarget,
+        bed: reading.bed,
+        bedTarget: reading.bedTarget,
+        chamber: reading.chamber,
+        progress: reading.progress,
+        layer: reading.layer,
+        speed: reading.speed,
+        fanPart: reading.fanPart,
+        fanAux: reading.fanAux,
+        fanBox: reading.fanBox,
+        z: reading.z,
+        machineState: reading.machineState.code,
+        printState: reading.printState.code,
+        light: reading.light === "on" ? 1 : reading.light === "off" ? 0 : null,
+      });
+    return Number(result.changes) === 1;
+  }
+
+  /**
+   * The Readings recorded at or after `since`, oldest first, reaching back at
+   * most {@link READINGS_WINDOW_MS} from `now` (both ms since the epoch).
+   */
+  readingsSince(since: number, now: number): Reading[] {
+    const from = Math.max(since, now - READINGS_WINDOW_MS);
+    const rows = this.#db.prepare(`${SELECT_READING} WHERE t >= ? ORDER BY t`).all(from);
+    return (rows as unknown as ReadingRow[]).map(toReading);
+  }
+
+  /** The Trace of a job, or null when no Reading carries its id. */
+  trace(taskId: string): Trace | null {
+    const rows = this.#db.prepare(`${SELECT_READING} WHERE task_id = ? ORDER BY t`).all(taskId);
+    if (rows.length === 0) return null;
+    const readings = (rows as unknown as ReadingRow[]).map(toReading);
+    const partial = readings.some((reading, i) => i > 0 && reading.t - readings[i - 1]!.t > TRACE_GAP_MS);
+    return { taskId, partial, readings };
+  }
+
+  /**
+   * In one transaction, deletes the Readings outside any Trace older than
+   * {@link UNTRACED_READINGS_AGE_MS} before `now`, then, while more Readings
+   * than the cap remain, the whole Trace whose first Reading is oldest,
+   * never that of `currentTaskId`. Jobs stay in the archive. Returns how many
+   * Readings were deleted.
+   */
+  pruneReadings(now: number, currentTaskId: string | null): number {
+    let deleted = 0;
+    this.#transaction(() => {
+      deleted += Number(
+        this.#db
+          .prepare("DELETE FROM readings WHERE task_id IS NULL AND t < ?")
+          .run(now - UNTRACED_READINGS_AGE_MS).changes,
+      );
+      const count = this.#db.prepare("SELECT COUNT(*) AS count FROM readings");
+      const oldest = this.#db.prepare(
+        `SELECT task_id FROM readings WHERE task_id IS NOT NULL AND task_id IS NOT ?
+         GROUP BY task_id ORDER BY MIN(t) LIMIT 1`,
+      );
+      const drop = this.#db.prepare("DELETE FROM readings WHERE task_id = ?");
+      let total = (count.get() as { count: number }).count;
+      while (total > this.#readingsMaxRows) {
+        const row = oldest.get(currentTaskId) as { task_id: string } | undefined;
+        if (row === undefined) break;
+        const changes = Number(drop.run(row.task_id).changes);
+        deleted += changes;
+        total -= changes;
+      }
+    });
+    return deleted;
+  }
+
   #transaction(work: () => void): void {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
@@ -417,6 +569,54 @@ function toHistoryJob(row: JobRow): HistoryJob {
     taskStatus: row.task_status,
     errorCode: row.error_code === 0 ? null : row.error_code,
     thumbnail: row.has_thumbnail ? `/api/history/thumbnail?id=${encodeURIComponent(row.task_id)}` : null,
+  };
+}
+
+const SELECT_READING =
+  `SELECT t, task_id, nozzle, nozzle_target, bed, bed_target, chamber, progress, layer, speed,
+          fan_part, fan_aux, fan_box, z, machine_state, print_state, light
+   FROM readings`;
+
+interface ReadingRow {
+  t: number;
+  task_id: string | null;
+  nozzle: number | null;
+  nozzle_target: number | null;
+  bed: number | null;
+  bed_target: number | null;
+  chamber: number | null;
+  progress: number | null;
+  layer: number | null;
+  speed: number | null;
+  fan_part: number | null;
+  fan_aux: number | null;
+  fan_box: number | null;
+  z: number | null;
+  machine_state: number | null;
+  print_state: number | null;
+  light: number | null;
+}
+
+/** Names the stored state codes the way the snapshot does. */
+function toReading(row: ReadingRow): Reading {
+  return {
+    t: row.t,
+    taskId: row.task_id,
+    nozzle: row.nozzle,
+    nozzleTarget: row.nozzle_target,
+    bed: row.bed,
+    bedTarget: row.bed_target,
+    chamber: row.chamber,
+    progress: row.progress,
+    layer: row.layer,
+    speed: row.speed,
+    fanPart: row.fan_part,
+    fanAux: row.fan_aux,
+    fanBox: row.fan_box,
+    z: row.z,
+    machineState: namedMachineState(row.machine_state),
+    printState: namedPrintState(row.print_state, isActiveMachineState(row.machine_state)),
+    light: row.light === 1 ? "on" : row.light === 0 ? "off" : "unknown",
   };
 }
 

@@ -1,14 +1,14 @@
 // HTTP API for the dashboard (design D3, D4, D5): the status snapshot, a
 // Server-Sent Events stream of snapshot changes, the control command
 // endpoint, the camera proxy, the print history archive, and the dashboard's
-// static files. When an access token is configured, every API and camera
+// static files, and the recorded Readings and Traces. When an access token is configured, every API and camera
 // route requires it, as a bearer header or, for clients that cannot set
 // headers (EventSource, <img>), as a `token` query parameter. The dashboard's
 // files hold no printer data and are served without it.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { StaticFiles } from "./dashboard-files.ts";
-import type { HistoryPage, Thumbnail } from "./history-store.ts";
+import type { HistoryPage, Reading, Thumbnail, Trace } from "./history-store.ts";
 import { type CommandResult, ControlRejectedError } from "./print-control.ts";
 import { type Logger, NotConnectedError } from "./sdcp-client.ts";
 import type { StatusSnapshot } from "./status-store.ts";
@@ -38,6 +38,17 @@ export interface HistorySource {
   off(event: "change", listener: () => void): unknown;
 }
 
+/** The stored Readings as the server reads them (a HistoryStore). */
+export interface ReadingsSource {
+  /** The Readings at or after `since`, oldest first, at most 24 h back from `now`. */
+  readingsSince(since: number, now: number): Reading[];
+  /** The Trace of a job, or null when none is stored. */
+  trace(taskId: string): Trace | null;
+  /** Once per Reading recorded (a ReadingRecorder's `reading`). */
+  on(event: "change", listener: (reading: Reading) => void): unknown;
+  off(event: "change", listener: (reading: Reading) => void): unknown;
+}
+
 export interface ApiServerOptions {
   store: SnapshotSource;
   control: Controls;
@@ -47,9 +58,13 @@ export interface ApiServerOptions {
   camera?: { handle(req: IncomingMessage, res: ServerResponse): void };
   /** Serves `GET /api/history` and its thumbnails; without it the routes do not exist. */
   history?: HistorySource;
+  /** Serves `GET /api/readings` and `GET /api/history/trace`; without it the routes do not exist. */
+  readings?: ReadingsSource;
   /** The dashboard's files, served on GET without the token; without it there is no dashboard. */
   dashboard?: StaticFiles;
   logger?: Logger;
+  /** The clock of the readings window (ms since the epoch). Date.now by default. */
+  now?: () => number;
   /** Interval of SSE keep-alive comments. 15 s by default. */
   keepAliveMs?: number;
   /** An SSE client whose unsent backlog grows past this many bytes is dropped. 1 MiB by default. */
@@ -64,6 +79,9 @@ const MAX_BODY_BYTES = 4096;
 /** History page size when `limit` is not given, and the largest accepted. */
 const HISTORY_DEFAULT_LIMIT = 20;
 const HISTORY_MAX_LIMIT = 100;
+
+/** The span `/api/readings` answers when `since` is not given (spec: Readings API). */
+const READINGS_DEFAULT_SPAN_MS = 3 * 60 * 60 * 1000;
 
 /** Error codes in `{"error": {"code", "message"}}` bodies. */
 export type ApiErrorCode =
@@ -93,6 +111,7 @@ type Handler = (req: IncomingMessage, res: ServerResponse, url: URL) => void | P
 export function createApiServer(options: ApiServerOptions): Server {
   const logger = options.logger ?? console;
   const historyChanges = options.history === undefined ? undefined : new ChangeFanOut<[]>(options.history);
+  const readingChanges = options.readings === undefined ? undefined : new ChangeFanOut<[Reading]>(options.readings);
   const events: EventStreamLimits = {
     keepAliveMs: options.keepAliveMs ?? 15_000,
     maxBacklogBytes: options.maxEventBacklogBytes ?? 1024 * 1024,
@@ -101,7 +120,7 @@ export function createApiServer(options: ApiServerOptions): Server {
   };
   const routes: Record<string, Partial<Record<string, Handler>>> = {
     "/api/status": { GET: (_req, res) => sendJson(res, 200, options.store.snapshot) },
-    "/api/events": { GET: (req, res) => streamEvents(req, res, options.store, historyChanges, events, logger) },
+    "/api/events": { GET: (req, res) => streamEvents(req, res, options.store, historyChanges, readingChanges, events, logger) },
     "/api/command": { POST: (req, res) => runCommand(req, res, options.control) },
   };
   const camera = options.camera;
@@ -110,6 +129,12 @@ export function createApiServer(options: ApiServerOptions): Server {
   if (history !== undefined) {
     routes["/api/history"] = { GET: (_req, res, url) => sendJson(res, 200, historyPage(history, url)) };
     routes["/api/history/thumbnail"] = { GET: (_req, res, url) => sendThumbnail(res, history, url) };
+  }
+  const readings = options.readings;
+  if (readings !== undefined) {
+    const now = options.now ?? Date.now;
+    routes["/api/readings"] = { GET: (_req, res, url) => sendJson(res, 200, readingsWindow(readings, url, now())) };
+    routes["/api/history/trace"] = { GET: (_req, res, url) => sendJson(res, 200, storedTrace(readings, url)) };
   }
 
   return createServer((req, res) => {
@@ -188,7 +213,8 @@ interface ChangeSource<Args extends unknown[]> {
 /**
  * One `change` listener on a source for all SSE clients, so their number (up
  * to maxEventClients) is not bounded by the emitter's listener-leak warning
- * (used for the history, whose HistorySync keeps the default limit of 10).
+ * (used for the history, whose HistorySync keeps the default limit of 10,
+ * and for the Readings).
  */
 class ChangeFanOut<Args extends unknown[]> {
   readonly #source: ChangeSource<Args>;
@@ -222,7 +248,8 @@ interface EventStreamLimits {
 
 /**
  * Sends the current snapshot, then every change, as `status` events, and a
- * `history` event (empty data) after each sync that stored something. A client
+ * `history` event (empty data) after each sync that stored something, and a
+ * `reading` event with each Reading recorded. A client
  * that does not read is dropped once its backlog passes the limit, so it
  * cannot grow server memory without bound.
  */
@@ -231,6 +258,7 @@ function streamEvents(
   res: ServerResponse,
   store: SnapshotSource,
   history: ChangeFanOut<[]> | undefined,
+  readings: ChangeFanOut<[Reading]> | undefined,
   limits: EventStreamLimits,
   logger: Logger,
 ): void {
@@ -253,6 +281,7 @@ function streamEvents(
   };
   const send = (snapshot: StatusSnapshot) => write(`event: status\ndata: ${JSON.stringify(snapshot)}\n\n`);
   const sendHistory = () => write("event: history\ndata: {}\n\n");
+  const sendReading = (reading: Reading) => write(`event: reading\ndata: ${JSON.stringify(reading)}\n\n`);
   const keepAlive = setInterval(() => write(": keep-alive\n\n"), limits.keepAliveMs);
   keepAlive.unref();
   req.socket.setTimeout(0);
@@ -261,9 +290,11 @@ function streamEvents(
     clearInterval(keepAlive);
     store.off("change", send);
     history?.off(sendHistory);
+    readings?.off(sendReading);
   });
   store.on("change", send);
   history?.on(sendHistory);
+  readings?.on(sendReading);
   send(store.snapshot);
 }
 
@@ -298,6 +329,26 @@ function sendThumbnail(res: ServerResponse, history: HistorySource, url: URL): v
     "X-Content-Type-Options": "nosniff",
   });
   res.end(thumbnail.bytes);
+}
+
+/** The Readings of `?since=<ms>` (now − 3 h by default, at most 24 h back); a `since` not a whole number answers 400. */
+function readingsWindow(readings: ReadingsSource, url: URL, now: number): { readings: Reading[] } {
+  const sinceText = url.searchParams.get("since");
+  let since = now - READINGS_DEFAULT_SPAN_MS;
+  if (sinceText !== null) {
+    since = /^\d{1,16}$/.test(sinceText) ? Number(sinceText) : Number.NaN;
+    if (!Number.isSafeInteger(since)) throw new ApiError(400, "bad-request", "since must be a whole number of ms since the epoch");
+  }
+  return { readings: readings.readingsSince(since, now) };
+}
+
+/** The stored Trace of `?id=<taskId>`; a missing id answers 400, an unknown one 404. */
+function storedTrace(readings: ReadingsSource, url: URL): Trace {
+  const id = url.searchParams.get("id");
+  if (id === null || id === "") throw new ApiError(400, "bad-request", "id is required");
+  const trace = readings.trace(id);
+  if (trace === null) throw new ApiError(404, "not-found", `no stored trace for ${id}`);
+  return trace;
 }
 
 /**

@@ -1,7 +1,8 @@
 // Shared by scripts/run-fake-service.ts and scripts/run-fake-printer.ts: starts
 // the fake printer and a fake camera and simulates a running print on them.
-// Progress, layers, and time advance, and pause, resume, stop, and the light
-// change its state as the printer would. The fake printer also keeps a job
+// Progress, layers, and time advance, the speed, fans, and Z follow the layer
+// (see followLayer), and pause, resume, stop, and the light change its state as
+// the printer would. The fake printer also keeps a job
 // history (Cmd 320/321): the 26 recorded jobs of print-complete.json#28 plus
 // the simulated job, running until it completes or is stopped, with thumbnails
 // (the committed camera frames) on a fake thumbnail server on the same host.
@@ -29,6 +30,7 @@ interface PrintInfo {
   Filename: string;
   TaskId: string;
   Progress: number;
+  PrintSpeedPct: number;
   [key: string]: unknown;
 }
 
@@ -38,6 +40,8 @@ interface FakeStatus {
     TempOfNozzle: number;
     TempOfHotbed: number;
     TempOfBox: number;
+    CurrenCoord: string;
+    CurrentFanSpeed: { ModelFan: number; AuxiliaryFan: number; BoxFan: number };
     LightStatus: { SecondLight: number; RgbLight: number[] };
     PrintInfo: PrintInfo;
     [key: string]: unknown;
@@ -107,6 +111,31 @@ function seedHistory(info: PrintInfo, speed: number, thumbnails: FakeThumbnails)
   ];
 }
 
+/** Simulated layer height in mm: Z is the layer times this. */
+const LAYER_HEIGHT_MM = 0.2;
+/** Layers printed at a 130 % speed, so the speed series has a stretch to show. */
+const FAST_LAYERS = { from: 40, to: 80 };
+/** The part and auxiliary fans start at this layer, as a slicer keeps them off for the first layers. */
+const FAN_START_LAYER = 3;
+
+/**
+ * Sets the speed, fans, and Z from the current layer: 100 % speed with a 130 %
+ * stretch, the part and auxiliary fans off before layer 3, the chamber fan
+ * rising with the layer, and Z at layer × layer height.
+ */
+function followLayer(s: FakeStatus["Status"]): void {
+  const layer = s.PrintInfo.CurrentLayer;
+  s.PrintInfo.PrintSpeedPct = layer >= FAST_LAYERS.from && layer < FAST_LAYERS.to ? 130 : 100;
+  const fansOn = layer >= FAN_START_LAYER;
+  s.CurrentFanSpeed = {
+    ModelFan: fansOn ? 100 : 0,
+    AuxiliaryFan: fansOn ? 40 : 0,
+    BoxFan: Math.min(80, 30 + Math.floor(layer / 20) * 5),
+  };
+  const [x = "0", y = "0"] = s.CurrenCoord.split(",");
+  s.CurrenCoord = `${x},${y},${(layer * LAYER_HEIGHT_MM).toFixed(2)}`;
+}
+
 /** Parses FAKE_REPLIES ("129=silent,131=2"). */
 function parseReplies(text: string): Record<number, Reply> {
   const replies: Record<number, Reply> = {};
@@ -133,6 +162,7 @@ export async function startFakePrint(options: FakePrintOptions = {}): Promise<Fa
     urlHost: options.thumbnailHost,
     answer: (taskId) => ({ contentType: "image/jpeg", body: frames[taskId.charCodeAt(0) % frames.length] as Buffer }),
   });
+  followLayer(state.Status);
   const history = { entries: seedHistory(state.Status.PrintInfo, speed, thumbnails) };
   const job = history.entries[0] as HistoryEntry;
 
@@ -217,11 +247,14 @@ export async function startFakePrint(options: FakePrintOptions = {}): Promise<Fa
       info.Progress = Math.floor(fraction * 100);
       info.CurrentLayer = Math.max(1, Math.round(fraction * info.TotalLayer));
       if (job.TaskStatus === TASK_STATUS_RUNNING) job.AlreadyPrintLayer = info.CurrentLayer;
+      followLayer(s);
       if (info.CurrentTicks >= info.TotalTicks) {
         endJob(1);
         // The printer clears the file name and progress once the job completes.
         Object.assign(info, { Status: 9, Progress: 0, Filename: "", TaskId: "" });
         s.CurrentStatus = [0];
+        // The part and auxiliary fans stop with the job.
+        Object.assign(s.CurrentFanSpeed, { ModelFan: 0, AuxiliaryFan: 0 });
       }
     }
     pushStatus();
