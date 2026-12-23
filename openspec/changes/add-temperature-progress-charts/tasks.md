@@ -73,8 +73,8 @@ rules (`test-print-<n>.gcode`, `192.0.2.10`, `00:00:00:00:00:00`).
 
 ## 7. Docs and integration
 
-- [ ] 7.1 Update `README.md` (dashboard features) and `ROADMAP.md`: the charts item leaves "Later", and a "Prometheus `/metrics`" item stays as later work. Verify by reading both files: no remaining mention of in-memory-only charts.
-- [ ] 7.2 End-to-end check: `pnpm typecheck`, `pnpm test`, then `pnpm start:fake`, the dashboard opened at 360 px and at 1280 px in both themes, and every chart behaviour from the dashboard spec tried by hand: open and close remembered, the four ranges, the cursor, the legend, the table, a gap after `kill -USR2` twice, and a history row's Trace. Report any mismatch before review.
+- [x] 7.1 Update `README.md` (dashboard features) and `ROADMAP.md`: the charts item leaves "Later", and a "Prometheus `/metrics`" item stays as later work. Verify by reading both files: no remaining mention of in-memory-only charts.
+- [x] 7.2 End-to-end check: `pnpm typecheck`, `pnpm test`, then `pnpm start:fake`, the dashboard opened at 360 px and at 1280 px in both themes, and every chart behaviour from the dashboard spec tried by hand: open and close remembered, the four ranges, the cursor, the legend, the table, a gap after `kill -USR2` twice, and a history row's Trace. Report any mismatch before review.
 - [ ] 7.3 After the user approves the screens, copy the `i1` to `i5` shots, and the new `h1` and `h2` shots (D6), to `docs/design/reference/` as the references (grilling Q16). Verify that `node scripts/visual-check.ts h1 h2 i1 i2 i3 i4 i5` reports a share near 0 for each.
 
 ## Workflow follow-up

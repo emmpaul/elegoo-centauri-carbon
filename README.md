@@ -18,6 +18,8 @@ protocol and gives you, on your own network:
 
 - a dashboard for your phone or PC with live status, the camera, and a
   history of past prints (times, layers, outcome, and thumbnail),
+- charts of the temperatures, progress, speed, and fans, for the current
+  print, the last 24 hours, and each past print,
 - print control: pause, resume, stop, and the chamber light,
 - push notifications through [ntfy](https://ntfy.sh) when a print starts,
   finishes, fails, pauses, or stops, and when the printer goes offline or
@@ -176,7 +178,7 @@ cp config.example.json config.json
 | `ntfy.photos` | Attach a camera Photo to the finished, failed, stopped, paused, and first-layer notifications (default `false`). | `NTFY_PHOTOS` |
 | `ntfy.photoLight` | Turn the chamber light on for the Photo when it is off, and off again after (default `false`; no effect without `ntfy.photos`). | `NTFY_PHOTO_LIGHT` |
 | `events` | Which events notify (`started`, `finished`, `failed`, `paused`, `stopped`, `offline`, `online`, `first-layer`, `almost-done`; all on by default except `first-layer` and `almost-done`). | `NOTIFY_EVENTS` |
-| `dataDir` | Directory of the print history archive, relative to the working directory (default `data`). It is created when missing and must be writable. | `DATA_DIR` |
+| `dataDir` | Directory of the archive (print history and chart readings), relative to the working directory (default `data`). It is created when missing and must be writable. | `DATA_DIR` |
 
 Settings come from built-in defaults, then the config file, then environment
 variables, so an environment variable wins. An empty variable counts as unset.
@@ -294,8 +296,9 @@ docker run -d --name printer --restart unless-stopped \
 
 `<version>` is a version from the
 [Releases](https://github.com/emmpaul/elegoo-centauri-carbon/releases) page
-(for example `1.0.0-rc.5`). The print history is kept in `/data` (the
-`printer-data` volume), so it survives replacing the container.
+(for example `1.0.0-rc.5`). The print history and the chart readings are
+kept in `/data` (the `printer-data` volume), so they survive replacing the
+container.
 
 Or with the compose file in this repository, which reads `printer.env`, and
 `IMAGE_TAG` from the shell or a `.env` file next to it:
