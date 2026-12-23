@@ -11,7 +11,7 @@ import { type ButtonView, type DashboardView, type Row, settledDashboardView, ty
 import { attachStopSlide } from "./stop-slide.js";
 import { Commands } from "./commands.js";
 import { HistoryList, type HistoryState, historyRowKey, historyRowView, historyStatusView } from "./history.js";
-import { type ChartRange, ChartsLoader, type ChartsState, chartModel, chartsStatusView, renderCharts } from "./charts.js";
+import { type ChartRange, ChartsLoader, type ChartsState, chartModel, chartsStatusView, renderCharts, renderTable, tableRows } from "./charts.js";
 import type { Reading } from "../src/history-store.ts";
 
 const TOKEN_KEY = "printer-token";
@@ -499,6 +499,8 @@ function setUpHistory(): void {
 const chartsHidden = new Set<string>();
 /** The cursor's time, kept across redraws; null when none is placed. */
 let chartsCursor: number | null = null;
+/** The table view replaces the charts; the choice lasts for this page. */
+let chartsTable = false;
 
 const chartsLoader = new ChartsLoader({
   fetch: (path) => apiFetch(path),
@@ -528,6 +530,10 @@ function renderChartsSection(state: ChartsState): void {
     return;
   }
   const model = chartModel(state.readings, state.range, Date.now(), chartsHidden);
+  if (chartsTable) {
+    renderTable(body, tableRows(model));
+    return;
+  }
   renderCharts(body, model, {
     hidden: chartsHidden,
     cursor: chartsCursor,
@@ -563,6 +569,12 @@ function setUpCharts(): void {
       void chartsLoader.select(button.dataset.range as ChartRange);
     });
   }
+  const table = field("chartsTable");
+  table.addEventListener("click", () => {
+    chartsTable = !chartsTable;
+    setAttr(table, "aria-pressed", String(chartsTable));
+    renderChartsSection(chartsLoader.state);
+  });
   field("chartsRetry").addEventListener("click", () => void chartsLoader.retry());
   let resize = 0;
   addEventListener("resize", () => {

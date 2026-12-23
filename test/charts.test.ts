@@ -8,7 +8,7 @@ import type { Reading } from "../src/history-store.ts";
 import type { PrintStateName } from "../src/status-store.ts";
 import "./support/web-modules.ts";
 
-const { ChartsLoader, chartModel, chartReadout, chartsStatusView, readoutText } = await import("../web/charts.ts");
+const { ChartsLoader, chartModel, chartReadout, chartsStatusView, readoutText, TABLE_COLUMNS, tableRows } = await import("../web/charts.ts");
 
 const MIN = 60_000;
 /** 2026-11-13 at hh:mm UTC. */
@@ -159,6 +159,37 @@ describe("chart readout", () => {
     const keys = chartReadout(readings, at(15, 42), new Set(["fanAux"])).fields.map((f) => f.key);
     assert.ok(!keys.includes("fanAux"));
     assert.ok(keys.includes("fanBox"));
+  });
+});
+
+describe("chart table", () => {
+  it("gives 30 rows for 30 minutes of Readings, with every series, layer, and Z", () => {
+    const rows = tableRows(chartModel(every10s(at(15, 0), at(15, 30)), "job", at(15, 30)));
+    assert.deepEqual(TABLE_COLUMNS, ["Time", "State", "Nozzle", "Nozzle target", "Bed", "Bed target", "Chamber", "Progress", "Speed", "Part fan", "Aux fan", "Chamber fan", "Layer", "Z"]);
+    assert.equal(rows.length, 30);
+    assert.deepEqual([rows[0]!.t, rows.at(-1)!.t], [at(15, 29), at(15, 0)], "newest first");
+    assert.deepEqual(rows[0]!.cells, ["15:29", "Printing", "210.1°", "210°", "59.9°", "60°", "30.5°", "42%", "100%", "100%", "40%", "30%", "210", "42.2 mm"]);
+  });
+
+  it("takes the Reading nearest each whole minute", () => {
+    const readings = [reading(at(15, 0, 50), { layer: 1 }), reading(at(15, 1, 4), { layer: 2 }), reading(at(15, 1, 14), { layer: 3 })];
+    const rows = tableRows(chartModel(readings, "job", at(15, 1, 20)));
+    assert.deepEqual(rows.map((r) => [r.t, r.cells[12]]), [[at(15, 1), "2"]]);
+  });
+
+  it("covers the whole range, reading Offline where no Reading is near", () => {
+    const readings = [...every10s(at(16, 0), at(16, 20)), ...every10s(at(16, 28), at(16, 40))];
+    const rows = tableRows(chartModel(readings, "1h", at(16, 40)));
+    assert.equal(rows.length, 60);
+    const row = rows.find((r) => r.t === at(16, 24))!;
+    assert.equal(row.offline, true);
+    assert.deepEqual(row.cells, ["16:24", "Offline", ...Array(12).fill("—")]);
+  });
+
+  it("keeps a hidden series, and shows a missing value and a target that is off", () => {
+    const readings = every10s(at(15, 0), at(15, 5), (t) => reading(t, { nozzleTarget: 0, chamber: null }));
+    const { cells } = tableRows(chartModel(readings, "job", at(15, 5), new Set(["nozzle"])))[0]!;
+    assert.deepEqual(cells.slice(2, 7), ["210.1°", "off", "59.9°", "60°", "—"]);
   });
 });
 

@@ -278,6 +278,15 @@ function withUnit(value: number | null, unit: string): string {
   return value === null ? NONE : `${unit === "°" ? round1(value) : Math.round(value)}${unit}`;
 }
 
+/** A series' value in a Reading; a heater's target of 0 is "off". */
+function seriesText(def: SeriesDef, reading: Reading): string {
+  const value = def.get(reading);
+  return def.targetOf !== undefined && value === 0 ? "off" : withUnit(value, def.unit);
+}
+
+const layerText = (reading: Reading) => (reading.layer === null ? NONE : String(reading.layer));
+const zText = (reading: Reading) => (reading.z === null ? NONE : `${Math.round(reading.z * 100) / 100} mm`);
+
 /**
  * The readout at time `t`: the nearest Reading's time, state, light, every
  * visible series (a heater with its target), layer, and Z height; "offline"
@@ -289,13 +298,13 @@ export function chartReadout(readings: Reading[], t: number, hidden: ReadonlySet
   const fields: ReadoutField[] = [];
   for (const def of [...TEMPERATURE_SERIES, ...JOB_SERIES]) {
     if (def.targetOf !== undefined || hidden.has(def.key)) continue;
-    let value = withUnit(def.get(reading), def.unit);
-    const target = TEMPERATURE_SERIES.find((s) => s.targetOf === def.key)?.get(reading);
-    if (target !== undefined && target !== null) value += target === 0 ? " / off" : ` / ${round1(target)}°`;
+    let value = seriesText(def, reading);
+    const target = TEMPERATURE_SERIES.find((s) => s.targetOf === def.key);
+    if (target !== undefined && target.get(reading) !== null) value += ` / ${seriesText(target, reading)}`;
     fields.push({ key: def.key, label: def.label, value });
   }
-  fields.push({ key: "layer", label: "Layer", value: reading.layer === null ? NONE : String(reading.layer) });
-  fields.push({ key: "z", label: "Z", value: reading.z === null ? NONE : `${Math.round(reading.z * 100) / 100} mm` });
+  fields.push({ key: "layer", label: "Layer", value: layerText(reading) });
+  fields.push({ key: "z", label: "Z", value: zText(reading) });
   return { time: clock(reading.t), offline: false, state: readingState(reading).label, light: reading.light === "unknown" ? null : `Light ${reading.light}`, fields };
 }
 
@@ -304,6 +313,39 @@ export function readoutText(view: ReadoutView | null): string {
   if (view === null) return "Touch or hover a chart to read its values.";
   if (view.offline) return `${view.time} · offline`;
   return [view.time, view.state, view.light, ...view.fields.map((f) => `${f.label} ${f.value}`)].filter((part) => part !== null).join(" · ");
+}
+
+// ---- Table (spec: Chart data as a table) ----
+
+/** The table's columns: the time, the state, every series, layer, and Z height. */
+export const TABLE_COLUMNS: string[] = ["Time", "State", ...[...TEMPERATURE_SERIES, ...JOB_SERIES].map((def) => def.label), "Layer", "Z"];
+
+/** One minute of the table; `cells` follow TABLE_COLUMNS. */
+export interface TableRow {
+  /** The whole minute. */
+  t: number;
+  offline: boolean;
+  cells: string[];
+}
+
+/**
+ * One row per whole minute from the model's t0 up to, not including, t1, the
+ * newest first like History. Each takes the Reading nearest its minute; with
+ * none within 30 s it reads "Offline". Series hidden in the charts keep their
+ * column: the table always lists every value.
+ */
+export function tableRows(model: ChartModel): TableRow[] {
+  const series = [...TEMPERATURE_SERIES, ...JOB_SERIES];
+  const rows: TableRow[] = [];
+  for (let t = Math.ceil(model.t0 / MIN) * MIN; t < model.t1; t += MIN) {
+    const reading = nearestReading(model.readings, t);
+    const cells =
+      reading === null
+        ? [clock(t), "Offline", ...series.map(() => NONE), NONE, NONE]
+        : [clock(t), readingState(reading).label, ...series.map((def) => seriesText(def, reading)), layerText(reading), zText(reading)];
+    rows.push({ t, offline: reading === null, cells });
+  }
+  return rows.reverse();
 }
 
 // ---- Renderer (design D7): SVG built with createElementNS, never innerHTML ----
@@ -456,6 +498,51 @@ export function renderCharts(root: HTMLElement, model: ChartModel, options: Char
   };
   handle.setCursor(options.cursor !== null && options.cursor >= model.t0 && options.cursor <= model.t1 ? options.cursor : null);
   return handle;
+}
+
+/**
+ * Shows `rows` as a table in `root`. A table already there is updated in
+ * place, minute by minute, so a new Reading neither rebuilds up to 1440 rows
+ * nor moves the reader's scroll position or focus.
+ */
+export function renderTable(root: HTMLElement, rows: TableRow[]): void {
+  let table = root.querySelector<HTMLTableElement>(".charts__table table");
+  if (table === null) {
+    root.replaceChildren();
+    const scroll = html("div", "charts__table", root);
+    scroll.tabIndex = 0; // the keyboard can scroll it
+    scroll.setAttribute("role", "region");
+    scroll.setAttribute("aria-label", "Readings, one row per minute");
+    table = html("table", "", scroll);
+    const head = table.createTHead().insertRow();
+    for (const label of TABLE_COLUMNS) html("th", "", head, label).scope = "col";
+    table.createTBody();
+  }
+  const body = table.tBodies[0]!;
+  const wanted = new Set(rows.map((row) => String(row.t)));
+  const existing = new Map<string, HTMLTableRowElement>();
+  for (const tr of [...body.rows]) {
+    if (wanted.has(tr.dataset.t!)) existing.set(tr.dataset.t!, tr);
+    else tr.remove();
+  }
+  let place = body.rows[0] ?? null;
+  for (const row of rows) {
+    let tr = existing.get(String(row.t));
+    if (tr === undefined) {
+      tr = document.createElement("tr");
+      tr.dataset.t = String(row.t);
+      row.cells.forEach((_, i) => {
+        if (i === 0) html("th", "", tr).scope = "row";
+        else html("td", "", tr);
+      });
+      body.insertBefore(tr, place);
+    } else place = tr.nextElementSibling as HTMLTableRowElement | null;
+    tr.dataset.offline = String(row.offline);
+    row.cells.forEach((text, i) => {
+      const cell = tr.cells[i]!;
+      if (cell.textContent !== text) cell.textContent = text;
+    });
+  }
 }
 
 // ---- Loader (design D7) ----
