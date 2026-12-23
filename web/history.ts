@@ -2,7 +2,7 @@
 // job of the history API (docs/api.md) into the strings of its row. Besides
 // types it imports only the view rules of ./view.js, so `node --test` tests it
 // and the browser loads it as /history.js.
-import type { HistoryJob } from "../src/history-store.ts";
+import type { HistoryJob, Reading } from "../src/history-store.ts";
 import { clock, duration, type Tone } from "./view.js";
 
 const NONE = "—";
@@ -217,5 +217,117 @@ export class HistoryList {
   #set(state: HistoryState): void {
     this.state = state;
     this.#host.render(state);
+  }
+}
+
+// ---- Trace of a past job (design D7) ----
+
+/** `loading` the Trace, `ready`, `none` (no Trace is stored), or `error` (Retry repeats the request). */
+export type TraceStatus = "loading" | "ready" | "none" | "error";
+
+/** An open row's Trace. */
+export interface TraceState {
+  status: TraceStatus;
+  /** Oldest first; empty unless `ready`. */
+  readings: Reading[];
+  partial: boolean;
+}
+
+/** What shows under an open row: the charts with their "Partial" mark, or a message instead. */
+export interface TraceView {
+  charts: boolean;
+  mark: string | null;
+  message: string | null;
+  retry: boolean;
+}
+
+export function traceView(state: TraceState): TraceView {
+  switch (state.status) {
+    case "loading":
+      return { charts: false, mark: null, message: "Loading…", retry: false };
+    case "none":
+      return { charts: false, mark: null, message: "No chart for this print", retry: false };
+    case "error":
+      return { charts: false, mark: null, message: "Chart unavailable", retry: true };
+    default:
+      return { charts: true, mark: state.partial ? "Partial" : null, message: null, retry: false };
+  }
+}
+
+/** What the open rows need from the page. */
+export interface TracesHost {
+  /** Fetch with the access token. */
+  fetch(path: string): Promise<Response>;
+  /** The Trace of this job's row changed (or the row closed): draw it again. */
+  render(id: string): void;
+  /** The service answered 401: check the token again. */
+  unauthorized(): void;
+}
+
+/**
+ * The open history rows and their Traces, by job id. Opening a row requests its
+ * Trace, closing it forgets it, so each opening shows the archive's current
+ * one. It touches no DOM.
+ */
+export class HistoryTraces {
+  #host: TracesHost;
+  #open = new Map<string, TraceState>();
+
+  constructor(host: TracesHost) {
+    this.#host = host;
+  }
+
+  /** The row's Trace; undefined while the row is closed. */
+  get(id: string): TraceState | undefined {
+    return this.#open.get(id);
+  }
+
+  /** A row was pressed: opens it and loads its Trace, or closes it. */
+  toggle(id: string): Promise<void> {
+    if (!this.#open.has(id)) return this.load(id);
+    this.#open.delete(id);
+    this.#host.render(id);
+    return Promise.resolve();
+  }
+
+  /** The section closed: closes every row. */
+  closeAll(): void {
+    const ids = [...this.#open.keys()];
+    this.#open.clear();
+    for (const id of ids) this.#host.render(id);
+  }
+
+  /** The archive changed: loads the open rows' Traces again, keeping their charts meanwhile. */
+  async refresh(): Promise<void> {
+    await Promise.all([...this.#open.keys()].map((id) => this.load(id)));
+  }
+
+  /** Requests a row's Trace (also its Retry). */
+  async load(id: string): Promise<void> {
+    const shown = this.#open.get(id);
+    // A fresh object per request: an answer counts only while its own is still the row's state.
+    const pending: TraceState = shown?.status === "ready" ? { ...shown } : { status: "loading", readings: [], partial: false };
+    this.#set(id, pending);
+    let next: TraceState = { status: "error", readings: [], partial: false };
+    let unauthorized = false;
+    try {
+      const response = await this.#host.fetch(`/api/history/trace?${new URLSearchParams({ id })}`);
+      if (response.status === 401) unauthorized = true;
+      else if (response.status === 404) next = { ...next, status: "none" };
+      else if (response.ok) {
+        const body = (await response.json()) as { partial?: unknown; readings?: unknown };
+        if (Array.isArray(body.readings)) next = { status: "ready", readings: body.readings as Reading[], partial: body.partial === true };
+      }
+    } catch {
+      // Unreachable, or not JSON: the error state.
+    }
+    if (this.#open.get(id) !== pending) return; // closed or requested again meanwhile
+    this.#set(id, next);
+    if (unauthorized) this.#host.unauthorized();
+  }
+
+  #set(id: string, state: TraceState): void {
+    this.#open.set(id, state);
+    this.#host.render(id);
   }
 }

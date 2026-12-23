@@ -1,14 +1,16 @@
 // The History section of the dashboard (web/history.ts): the row strings of
 // each outcome (spec: History rows), read on UTC, and the loader that pages
-// through /api/history, driven by a stub fetch and a fake observer.
+// through /api/history, driven by a stub fetch and a fake observer. Then the
+// Trace under an open row (spec: Trace of a past job).
 process.env.TZ = "UTC";
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { HistoryJob } from "../src/history-store.ts";
+import type { HistoryJob, Reading } from "../src/history-store.ts";
 import "./support/web-modules.ts";
 
-const { HistoryList, historyRowKey, historyRowView, historyStatusView } = await import("../web/history.ts");
+const { HistoryList, HistoryTraces, historyRowKey, historyRowView, historyStatusView, traceView } = await import("../web/history.ts");
+const { chartModel } = await import("../web/charts.ts");
 
 /** The references' "now": 2026-11-13 21:20:00 UTC. */
 const NOW = Date.UTC(2026, 10, 13, 21, 20, 0);
@@ -272,5 +274,118 @@ describe("history loader", () => {
     api.fail = 401;
     await list.open();
     assert.equal(unauthorized(), 1);
+  });
+});
+
+/** Two Readings of job-1's Trace, from its start to its end. */
+const TRACE: Reading[] = [job().startedAt!, job().endedAt!].map((t) => ({
+  t,
+  taskId: "job-1",
+  nozzle: 210.1,
+  nozzleTarget: 210,
+  bed: 59.9,
+  bedTarget: 60,
+  chamber: 30.5,
+  progress: 42,
+  layer: 76,
+  speed: 100,
+  fanPart: 100,
+  fanAux: 40,
+  fanBox: 30,
+  z: 15.2,
+  machineState: { name: "printing", code: 1 },
+  printState: { name: "printing", code: 13 },
+  light: "on",
+}));
+
+/** Open rows over a stub trace route that answers `answer()`. */
+function setUpTraces(answer: () => Response | Promise<Response>) {
+  const requests: string[] = [];
+  const rendered: string[] = [];
+  let unauthorized = 0;
+  const traces = new HistoryTraces({
+    fetch: async (path) => {
+      requests.push(path);
+      return answer();
+    },
+    render: (id) => rendered.push(`${id} ${traces.get(id)?.status ?? "closed"}`),
+    unauthorized: () => unauthorized++,
+  });
+  return { traces, requests, rendered, unauthorized: () => unauthorized };
+}
+
+const traceAnswer = (partial: boolean) => () => Response.json({ taskId: "job-1", partial, readings: TRACE });
+const errorAnswer = (status: number) => () => Response.json({ error: { code: "x", message: "x" } }, { status });
+
+describe("trace of a past job", () => {
+  it("shows both charts of the whole Trace", async () => {
+    const { traces, requests, rendered } = setUpTraces(traceAnswer(false));
+    await traces.toggle("job-1");
+    assert.deepEqual(requests, ["/api/history/trace?id=job-1"]);
+    assert.deepEqual(rendered, ["job-1 loading", "job-1 ready"]);
+    const state = traces.get("job-1")!;
+    assert.deepEqual(traceView(state), { charts: true, mark: null, message: null, retry: false });
+    const model = chartModel(state.readings, "trace", NOW);
+    assert.deepEqual([model.t0, model.t1], [job().startedAt, job().endedAt], "from its first to its last Reading");
+    assert.deepEqual(model.panels.map((panel) => panel.title), ["Temperatures", "Job"]);
+  });
+
+  it("marks a partial Trace", async () => {
+    const { traces } = setUpTraces(traceAnswer(true));
+    await traces.toggle("job-1");
+    assert.deepEqual(traceView(traces.get("job-1")!), { charts: true, mark: "Partial", message: null, retry: false });
+  });
+
+  it("reads No chart for this print without a stored Trace", async () => {
+    const { traces } = setUpTraces(errorAnswer(404));
+    await traces.toggle("job-1");
+    assert.deepEqual(traceView(traces.get("job-1")!), { charts: false, mark: null, message: "No chart for this print", retry: false });
+  });
+
+  it("shows a failed request with Retry, and hands a 401 to the token check", async () => {
+    let answer: () => Response = errorAnswer(500);
+    const { traces, unauthorized } = setUpTraces(() => answer());
+    await traces.toggle("job-1");
+    assert.deepEqual(traceView(traces.get("job-1")!), { charts: false, mark: null, message: "Chart unavailable", retry: true });
+    assert.equal(unauthorized(), 0);
+    answer = traceAnswer(false);
+    await traces.load("job-1");
+    assert.equal(traces.get("job-1")!.status, "ready");
+    answer = errorAnswer(401);
+    await traces.refresh();
+    assert.equal(unauthorized(), 1);
+  });
+
+  it("closes a row on a second press, requests again on the next, and closes all with the section", async () => {
+    const { traces, requests, rendered } = setUpTraces(traceAnswer(false));
+    await traces.toggle("job-1");
+    await traces.toggle("job-1");
+    assert.equal(traces.get("job-1"), undefined);
+    assert.equal(rendered.at(-1), "job-1 closed");
+    await traces.toggle("job-1");
+    await traces.toggle("job-2");
+    assert.equal(requests.length, 3);
+    traces.closeAll();
+    assert.deepEqual(rendered.slice(-2), ["job-1 closed", "job-2 closed"]);
+    await traces.refresh();
+    assert.equal(requests.length, 3);
+  });
+
+  it("keeps the charts while a change loads the Trace again", async () => {
+    const { traces, requests, rendered } = setUpTraces(traceAnswer(false));
+    await traces.toggle("job-1");
+    await traces.refresh();
+    assert.equal(requests.length, 2);
+    assert.deepEqual(rendered.slice(-2), ["job-1 ready", "job-1 ready"]);
+  });
+
+  it("drops an answer for a row closed meanwhile", async () => {
+    let release!: (response: Response) => void;
+    const { traces } = setUpTraces(() => new Promise<Response>((resolve) => (release = resolve)));
+    const loading = traces.toggle("job-1");
+    await traces.toggle("job-1");
+    release(traceAnswer(false)());
+    await loading;
+    assert.equal(traces.get("job-1"), undefined);
   });
 });

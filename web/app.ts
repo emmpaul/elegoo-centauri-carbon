@@ -10,7 +10,7 @@ import { delimiterOf, MjpegParser } from "./mjpeg.js";
 import { type ButtonView, type DashboardView, type Row, settledDashboardView, type SlideState, type SlideView, type StatusView, type TokenPageState, tokenView } from "./view.js";
 import { attachStopSlide } from "./stop-slide.js";
 import { Commands } from "./commands.js";
-import { HistoryList, type HistoryState, historyRowKey, historyRowView, historyStatusView } from "./history.js";
+import { HistoryList, type HistoryState, HistoryTraces, historyRowKey, historyRowView, historyStatusView, traceView } from "./history.js";
 import { type ChartRange, ChartsLoader, type ChartsState, chartModel, chartsStatusView, renderCharts, renderTable, tableRows } from "./charts.js";
 import type { Reading } from "../src/history-store.ts";
 
@@ -411,53 +411,152 @@ const historyList = new HistoryList({
   unauthorized: () => void connect(),
 });
 
-/** One row: thumbnail or placeholder, name, times, duration, layers, and outcome. */
-function historyRow(job: HistoryState["jobs"][number]): HTMLLIElement {
-  const row = historyRowView(job, Date.now());
+const historyTraces = new HistoryTraces({
+  fetch: (path) => apiFetch(path),
+  render: renderTrace,
+  unauthorized: () => void connect(),
+});
+/** Per open row, the legend keys switched off and the cursor's time. */
+const traceLooks = new Map<string, { hidden: Set<string>; cursor: number | null }>();
+
+function span(className: string, text = ""): HTMLSpanElement {
+  const element = document.createElement("span");
+  element.className = className;
+  element.textContent = text;
+  return element;
+}
+
+/** One job's item: the row, a button that opens the job's Trace under it. */
+function historyItem(id: string): HTMLLIElement {
   const item = document.createElement("li");
-  item.className = "hist__row";
+  item.className = "hist__item";
+  item.dataset.job = id;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "hist__row";
+  button.setAttribute("aria-expanded", "false");
+  button.addEventListener("click", () => void historyTraces.toggle(id));
+  item.append(button);
+  return item;
+}
+
+/** Writes the row's button: thumbnail or placeholder, name, times, duration, layers, and outcome. An unchanged one is left alone. */
+function writeHistoryRow(item: HTMLElement, job: HistoryState["jobs"][number]): void {
+  const row = historyRowView(job, Date.now());
   const { src, key } = historyRowKey(row, withToken);
+  if (item.dataset.key === key) return;
   item.dataset.key = key;
   let thumb: HTMLElement;
   if (src === null) {
-    thumb = document.createElement("span");
+    thumb = span("hist__thumb");
     thumb.dataset.empty = "";
   } else {
     const image = document.createElement("img");
+    image.className = "hist__thumb";
     image.loading = "lazy";
     image.alt = "";
     image.src = src;
     thumb = image;
   }
-  thumb.className = "hist__thumb";
-  const main = document.createElement("div");
-  main.className = "hist__main";
-  const name = document.createElement("div");
-  name.className = "hist__name";
-  name.textContent = row.name;
+  const main = span("hist__main");
+  const name = span("hist__name", row.name);
   name.title = row.name;
-  const meta = document.createElement("div");
-  meta.className = "hist__meta";
-  meta.textContent = [row.end === null ? row.start : `${row.start} – ${row.end}`, row.duration, `${row.layers} layers`].filter((part) => part !== null).join(" · ");
-  main.append(name, meta);
-  const outcome = document.createElement("span");
-  outcome.className = "hist__outcome";
+  const meta = [row.end === null ? row.start : `${row.start} – ${row.end}`, row.duration, `${row.layers} layers`].filter((part) => part !== null).join(" · ");
+  main.append(name, span("hist__meta", meta));
+  const outcome = span("hist__outcome", row.outcome.label);
   outcome.dataset.tone = row.outcome.tone;
-  outcome.textContent = row.outcome.label;
-  item.append(thumb, main, outcome);
-  return item;
+  item.querySelector(".hist__row")!.replaceChildren(thumb, main, outcome);
 }
 
-/** Writes the list, keeping rows that did not change (so their thumbnails stay), and the status line. */
+/** Under an open row, the Trace's charts with "Partial" when flagged, or its message; nothing under a closed one. */
+function renderTrace(id: string): void {
+  const state = historyTraces.get(id);
+  if (state === undefined) traceLooks.delete(id);
+  const item = ([...field("historyList").children] as HTMLElement[]).find((element) => element.dataset.job === id);
+  if (item === undefined) return; // on a page not loaded again yet
+  setAttr(item.querySelector<HTMLElement>(".hist__row")!, "aria-expanded", String(state !== undefined));
+  let panel = item.querySelector<HTMLElement>(".hist__trace");
+  if (state === undefined) {
+    panel?.remove();
+    return;
+  }
+  if (panel === null) {
+    panel = document.createElement("div");
+    panel.className = "hist__trace";
+    item.append(panel);
+  }
+  const look = traceView(state);
+  // Charts already there are redrawn in place, so a focused legend toggle keeps the focus.
+  let charts = look.charts ? panel.querySelector<HTMLElement>(".hist__charts") : null;
+  if (charts === null) panel.replaceChildren();
+  else panel.querySelector(".hist__mark")?.remove();
+  if (look.message !== null) {
+    const status = document.createElement("div");
+    status.className = "hist__note";
+    status.setAttribute("role", "status");
+    status.append(span("hist__message", look.message));
+    if (look.retry) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "hist__retry";
+      retry.textContent = "Retry";
+      retry.addEventListener("click", () => void historyTraces.load(id));
+      status.append(retry);
+    }
+    panel.append(status);
+  }
+  if (look.mark !== null) panel.prepend(span("hist__mark", look.mark));
+  if (!look.charts) return;
+  if (charts === null) {
+    charts = document.createElement("div");
+    charts.className = "hist__charts";
+    panel.append(charts);
+  }
+  const chosen = traceLooks.get(id) ?? { hidden: new Set<string>(), cursor: null };
+  traceLooks.set(id, chosen);
+  renderCharts(charts, chartModel(state.readings, "trace", Date.now(), chosen.hidden), {
+    hidden: chosen.hidden,
+    table: false,
+    cursor: chosen.cursor,
+    toggle(key) {
+      if (!chosen.hidden.delete(key)) chosen.hidden.add(key);
+      renderTrace(id);
+    },
+    moved(t) {
+      chosen.cursor = t;
+    },
+  });
+}
+
+/** The charts are drawn at their width: draws the open rows again after a resize. */
+function renderOpenTraces(): void {
+  for (const id of [...traceLooks.keys()]) renderTrace(id);
+}
+
+/** The archive changed: reads the list again, and the open rows' Traces. */
+function historyChanged(): void {
+  void historyList.changed();
+  void historyTraces.refresh();
+}
+
+/** Writes the list, keeping each job's item (so its thumbnail, focus, and open Trace stay), and the status line. */
 function renderHistory(state: HistoryState): void {
   const list = field("historyList");
-  state.jobs.forEach((job, index) => {
-    const fresh = historyRow(job);
-    const current = list.children[index] as HTMLElement | undefined;
-    if (current === undefined) list.append(fresh);
-    else if (current.dataset.key !== fresh.dataset.key) current.replaceWith(fresh);
-  });
-  while (list.children.length > state.jobs.length) list.lastElementChild?.remove();
+  const wanted = new Set(state.jobs.map((job) => job.id));
+  const items = new Map<string, HTMLElement>();
+  for (const item of [...list.children] as HTMLElement[]) {
+    if (wanted.has(item.dataset.job!)) items.set(item.dataset.job!, item);
+    else item.remove();
+  }
+  let place = list.firstElementChild;
+  for (const job of state.jobs) {
+    const current = items.get(job.id);
+    const item = current ?? historyItem(job.id);
+    if (item === place) place = place.nextElementSibling;
+    else list.insertBefore(item, place);
+    writeHistoryRow(item, job);
+    if (current === undefined && historyTraces.get(job.id) !== undefined) renderTrace(job.id);
+  }
 
   const status = historyStatusView(state.status);
   field("historyStatus").hidden = status === null;
@@ -481,7 +580,10 @@ function setUpHistory(): void {
       // Storage blocked: the choice lasts for this page only.
     }
     if (details.open) void historyList.open();
-    else historyList.close();
+    else {
+      historyList.close();
+      historyTraces.closeAll();
+    }
   });
   field("historyRetry").addEventListener("click", () => void historyList.retry());
   let open = false;
@@ -536,6 +638,7 @@ function renderChartsSection(state: ChartsState): void {
   }
   renderCharts(body, model, {
     hidden: chartsHidden,
+    table: true,
     cursor: chartsCursor,
     toggle(key) {
       if (chartsHidden.has(key)) chartsHidden.delete(key);
@@ -579,7 +682,10 @@ function setUpCharts(): void {
   let resize = 0;
   addEventListener("resize", () => {
     cancelAnimationFrame(resize);
-    resize = requestAnimationFrame(() => renderChartsSection(chartsLoader.state));
+    resize = requestAnimationFrame(() => {
+      renderChartsSection(chartsLoader.state);
+      renderOpenTraces();
+    });
   });
   let open = true;
   try {
@@ -728,7 +834,7 @@ async function connect(): Promise<void> {
   // A reconnect may have missed reading events: load the range again.
   if (connectedBefore) void chartsLoader.reconnected();
   // A reconnect may have missed history events (or followed a rejected token): read the list again.
-  if (connectedBefore || historyList.state.status === "error") void historyList.changed();
+  if (connectedBefore || historyList.state.status === "error") historyChanged();
   connectedBefore = true;
 
   const source = new EventSource(withToken("/api/events"));
@@ -740,7 +846,7 @@ async function connect(): Promise<void> {
     void chartsLoader.job(latest.taskId);
   });
   source.addEventListener("reading", (event) => chartsLoader.reading(JSON.parse((event as MessageEvent<string>).data) as Reading));
-  source.addEventListener("history", () => void historyList.changed());
+  source.addEventListener("history", historyChanged);
   let opened = false;
   source.addEventListener("open", () => {
     serviceReachable = true;

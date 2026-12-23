@@ -372,6 +372,8 @@ function html<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, 
 
 export interface ChartsOptions {
   hidden: ReadonlySet<string>;
+  /** The page offers the table view of these Readings, so the charts' names point to it. */
+  table: boolean;
   /** Initial cursor time, or null. */
   cursor: number | null;
   /** A legend toggle was pressed. */
@@ -406,7 +408,7 @@ export function renderCharts(root: HTMLElement, model: ChartModel, options: Char
     const title = html("div", "chart__title", box, panel.title);
     html("span", "chart__unit", title, panel.unit);
     const plot = html("div", "chart__plot", box);
-    const svg = el("svg", { class: "chart__svg", viewBox: `0 0 ${width} ${height}`, width, height, role: "img", "aria-label": `${panel.title} chart, ${clock(model.t0)} to ${clock(model.t1)}; the table view lists its values` }, plot);
+    const svg = el("svg", { class: "chart__svg", viewBox: `0 0 ${width} ${height}`, width, height, role: "img", "aria-label": `${panel.title} chart, ${clock(model.t0)} to ${clock(model.t1)}${options.table ? "; the table view lists its values" : ""}` }, plot);
     const defs = el("defs", {}, svg);
     const hatch = el("pattern", { id: `${id}-hatch`, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" }, defs);
     el("line", { x1: 0, y1: 0, x2: 0, y2: 6, class: "chart__hatch" }, hatch);
